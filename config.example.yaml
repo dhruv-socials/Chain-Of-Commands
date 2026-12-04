@@ -1,0 +1,42 @@
+# Chain of Command settings. Copy to config.yaml and point COC_CONFIG (or --config) at it.
+# Model names use LiteLLM format: provider/model. Set the matching API key env vars
+# (ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY, AWS_* for bedrock/...).
+
+models:
+  commander: anthropic/claude-sonnet-5-5   # anthropic/claude-opus-5-5 plans better, at about twice the price
+  worker: anthropic/claude-sonnet-5-5
+  reviewer: openai/gpt-5-mini        # a different model family from the workers (self-preference bias)
+  assembler: anthropic/claude-sonnet-5-5
+  judge: gemini/gemini-2.5-pro       # evaluation only; must differ from every system under test
+  # temperature: leave unset. Current Claude models reject sampling parameters (HTTP 400), so none are sent.
+  # Set a number only when every model above accepts it, e.g. the local models below.
+  max_tokens: 16000                  # output cap per call; thinking tokens count against it
+  extra_params: {}                   # passed unchanged to every LiteLLM call (provider-specific options)
+
+  # David-vs-Goliath arm: a team of small local models (run `ollama pull qwen3:8b` first)
+  # commander: ollama/qwen3:8b
+  # worker: ollama/qwen3:8b
+  # reviewer: ollama/llama3.1:8b
+  # assembler: ollama/qwen3:8b
+  # temperature: 0.2
+
+budget:
+  max_tokens_per_run: 200000
+  max_seconds_per_run: 600
+  assembler_reserve: 0.1      # share of tokens kept back so the final answer can always be written
+  max_revision_rounds: 2      # reject -> revise cycles before unresolved claims become gaps
+  max_question_rounds: 2      # times one run may pause to ask the caller
+  max_workers: 5
+  max_messages_per_agent: 20
+
+features:                     # switches used by the evaluation ablations
+  reviewers: true
+  consistency_review: true
+  scope_review: true
+  messaging: true
+  dynamic_roles: true
+  allow_solo: true
+  ask_caller: true
+  force_solo: false
+
+db_path: chain_of_command.db

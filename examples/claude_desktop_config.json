@@ -1,0 +1,16 @@
+{
+  "mcpServers": {
+    "chain-of-command": {
+      "command": "coc",
+      "args": ["--config", "/absolute/path/to/config.yaml", "serve"],
+      "env": {
+        "ANTHROPIC_API_KEY": "your-key",
+        "OPENAI_API_KEY": "your-key"
+      }
+    },
+    "chain-of-command-demo": {
+      "command": "coc",
+      "args": ["serve", "--llm", "demo"]
+    }
+  }
+}
