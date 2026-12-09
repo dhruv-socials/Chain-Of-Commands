@@ -8,16 +8,20 @@ Tools
 When the team needs information it does not have, run_task returns an `input_required` result
 (Multi Round-Trip Request) with one form per question. The client shows the forms, then retries the
 call with the answers; the run id travels in the sealed `request_state`.
+
+Clients that declare the MCP tasks extension get run_task back as a task instead (see tasks.py).
 """
 
 from __future__ import annotations
 
 import os
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any
 
 from mcp.server.mcpserver import Context, MCPServer
 from mcp_types import ElicitRequest, ElicitRequestFormParams, InputRequiredResult
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from . import __version__
 from .config import Settings
@@ -25,6 +29,7 @@ from .llm import LLMClient, LiteLLMClient
 from .models import ClaimStatus, Document, RunPhase
 from .orchestrator import Orchestrator, RunState
 from .search import make_search
+from .tasks import LIFESPAN_KEY, RunTasks
 from .store import RunStore
 
 INSTRUCTIONS = """Chain of Command runs a reviewed team of AI agents on a task and returns an answer in which every
@@ -32,7 +37,8 @@ factual claim is backed by a quoted source, with anything unverified listed as a
 Use run_task for substantial, multi-part research or analysis tasks, and pass the source documents' text.
 If the team needs facts that are not in the documents, it asks you instead of guessing.
 Use get_claims to see every claim with its evidence, and get_trace for the full audit trail.
-If web search is configured, workers may search for public facts; web results are quoted and checked like any document."""
+If web search is configured, workers may search for public facts; web results are quoted and checked like any document.
+Clients that support the MCP tasks extension get run_task back as a task: poll it instead of waiting."""
 
 
 class DocumentIn(BaseModel):
@@ -40,6 +46,11 @@ class DocumentIn(BaseModel):
     text: str = Field(description="Full text the team may quote from")
     id: str | None = Field(None, description="Optional stable id; generated if missing")
     url: str | None = None
+
+
+class RunTaskArgs(BaseModel):
+    task: str
+    documents: list[DocumentIn] | None = None
 
 
 def _to_documents(docs: list[DocumentIn] | None) -> list[Document]:
@@ -78,6 +89,8 @@ def _summary(st: RunState) -> dict[str, Any]:
         )
     elif st.phase == RunPhase.FAILED:
         base["error"] = st.error
+    elif st.phase == RunPhase.CANCELLED:
+        base["note"] = "The run was cancelled before it finished. get_claims shows what was verified until then."
     return base
 
 
@@ -94,10 +107,11 @@ def _elicitation_supported(ctx: Context) -> bool:
     return form is not None or url is None  # an empty elicitation capability means form mode
 
 
-def _questions_as_input_required(st: RunState) -> InputRequiredResult:
+def _question_forms(st: RunState, question_ids: list[str]) -> dict[str, ElicitRequest]:
+    """One elicitation form per question; used for input_required results and for task inputRequests."""
     qs = {q.id: q for q in st.questions}
     requests = {}
-    for qid in st.pending_question_ids:
+    for qid in question_ids:
         q = qs[qid]
         requests[qid] = ElicitRequest(
             params=ElicitRequestFormParams(
@@ -110,7 +124,11 @@ def _questions_as_input_required(st: RunState) -> InputRequiredResult:
                 },
             )
         )
-    return InputRequiredResult(input_requests=requests, request_state=st.run_id)
+    return requests
+
+
+def _questions_as_input_required(st: RunState) -> InputRequiredResult:
+    return InputRequiredResult(input_requests=_question_forms(st, st.pending_question_ids), request_state=st.run_id)
 
 
 def _answers_from_responses(responses: dict[str, Any]) -> dict[str, str | None]:
@@ -124,8 +142,30 @@ def _answers_from_responses(responses: dict[str, Any]) -> dict[str, str | None]:
 
 
 def build_server(orchestrator: Orchestrator) -> MCPServer:
-    mcp = MCPServer("chain-of-command", instructions=INSTRUCTIONS, version=__version__)
     orch = orchestrator
+
+    def start_run(arguments: dict[str, Any]) -> str | None:
+        try:
+            args = RunTaskArgs.model_validate(arguments)
+        except ValidationError:
+            return None
+        return orch.create(args.task, _to_documents(args.documents))
+
+    tasks = None
+    if orch.settings.tasks.enabled:
+        tasks = RunTasks(orch, orch.settings.tasks, tool="run_task", start=start_run, summarize=_summary,
+                         input_requests=_question_forms)
+
+    @asynccontextmanager
+    async def lifespan(_server: MCPServer) -> AsyncIterator[dict[str, Any]]:
+        if tasks is None:
+            yield {}
+            return
+        async with tasks.running() as task_group:  # background runs live (and stop) with the server
+            yield {LIFESPAN_KEY: task_group}
+
+    mcp = MCPServer("chain-of-command", instructions=INSTRUCTIONS, version=__version__,
+                    extensions=[tasks] if tasks else None, lifespan=lifespan)
 
     async def _progress(ctx: Context):
         async def fn(phase: str, frac: float, msg: str) -> None:
@@ -139,6 +179,7 @@ def build_server(orchestrator: Orchestrator) -> MCPServer:
         Pass every source document's text in `documents`; factual claims must quote them.
         Returns the answer with claim citations like [c3] and a list of gaps. If the team needs
         information that is not in the documents, it asks for it instead of guessing.
+        Clients that support the MCP tasks extension get a task handle at once and poll for the result.
         """
         if ctx.request_state:  # retry of an earlier call that asked questions
             run_id = ctx.request_state

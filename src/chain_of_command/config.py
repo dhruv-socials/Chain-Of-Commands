@@ -67,11 +67,20 @@ class SearchConfig(BaseModel):
     timeout_s: float = 20
 
 
+class TasksConfig(BaseModel):
+    """MCP tasks extension: clients that declare it get run_task back as a task handle and poll for the result."""
+
+    enabled: bool = True
+    ttl_ms: int | None = Field(86_400_000, ge=1, description="How long a task handle is kept after creation; None = forever")
+    poll_interval_ms: int = Field(2000, ge=100, description="Suggested polling interval sent to clients")
+
+
 class Settings(BaseModel):
     models: ModelConfig = Field(default_factory=ModelConfig)
     budget: BudgetConfig = Field(default_factory=BudgetConfig)
     features: FeatureFlags = Field(default_factory=FeatureFlags)
     search: SearchConfig = Field(default_factory=SearchConfig)
+    tasks: TasksConfig = Field(default_factory=TasksConfig)
     db_path: str = "chain_of_command.db"
 
     @classmethod

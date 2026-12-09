@@ -37,6 +37,11 @@ search:                       # web search for workers; off by default (queries 
   max_queries_per_turn: 2     # per worker reply
   timeout_s: 20
 
+tasks:                        # MCP tasks extension (for clients that declare it)
+  enabled: true
+  ttl_ms: 86400000            # task handles are kept 24 hours; then an unfinished run is stopped
+  poll_interval_ms: 2000      # suggested polling interval sent to clients
+
 features:                     # switches used by the evaluation ablations
   reviewers: true
   consistency_review: true

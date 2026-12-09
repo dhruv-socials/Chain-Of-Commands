@@ -11,9 +11,19 @@
 - The server refuses to start when a provider is set but its key is missing.
 - Document prompts now include the source URL when there is one.
 
+**MCP tasks extension**
+- Clients that declare `io.modelcontextprotocol/tasks` on their request get `run_task` back as a task at once (`resultType: "task"`), and the run continues in the background. The server implements `tasks/get`, `tasks/update` and `tasks/cancel` as specified for 2026-07-28. Clients that don't declare the extension get the synchronous behaviour, unchanged.
+- The team's questions appear as elicitation forms in `inputRequests`; answers come back through `tasks/update`, in one update or several.
+- A completed task's `result` is exactly what `run_task` returns without tasks. A run that failed is still a `completed` task; `failed` means the server stopped while the task was running.
+- Task status is derived from the stored run, so it is consistent across instances sharing a database, and a task waiting for answers survives a restart.
+- Task ids carry 192 random bits and are bound to the authenticated caller when there is one. Handles expire after `tasks.ttl_ms` (default 24 hours); an expired run that was still going is stopped.
+- Runs have a new final phase, `cancelled`. A cancelled run is never overwritten by a later save.
+- `chain_of_command.tasks.TasksClient`: a client extension that resolves task handles transparently, for Python clients on the same SDK.
+- New `tasks:` settings: `enabled`, `ttl_ms`, `poll_interval_ms`.
+
 **Other**
 - GitHub Actions now runs on pushes to `master` (it was set to `main`, which this repo does not have).
-- 13 new tests (46 total).
+- 29 new tests (62 total).
 
 ## 0.2.0
 

@@ -28,7 +28,20 @@ CREATE TABLE IF NOT EXISTS events (
     data TEXT NOT NULL,
     PRIMARY KEY (run_id, seq)
 );
+CREATE TABLE IF NOT EXISTS tasks (
+    id TEXT PRIMARY KEY,
+    run_id TEXT NOT NULL,
+    owner TEXT,
+    created REAL NOT NULL,
+    updated REAL NOT NULL,
+    ttl_ms INTEGER,
+    status_message TEXT,
+    answers TEXT NOT NULL DEFAULT '{}',
+    error TEXT
+);
 """
+
+_TASK_COLUMNS = ("id", "run_id", "owner", "created", "updated", "ttl_ms", "status_message", "answers", "error")
 
 
 class RunStore:
@@ -44,11 +57,14 @@ class RunStore:
         return "run_" + uuid.uuid4().hex[:12]
 
     def save(self, run_id: str, task: str, phase: str, state: dict[str, Any]) -> None:
+        """Insert or update a run. A cancelled run is final: later saves (e.g. from a worker round that was
+        still in flight on another server instance) leave it untouched."""
         now = time.time()
         with self._lock, self._db:
             self._db.execute(
                 "INSERT INTO runs(id, task, phase, state, created, updated) VALUES (?,?,?,?,?,?) "
-                "ON CONFLICT(id) DO UPDATE SET phase=excluded.phase, state=excluded.state, updated=excluded.updated",
+                "ON CONFLICT(id) DO UPDATE SET phase=excluded.phase, state=excluded.state, updated=excluded.updated "
+                "WHERE runs.phase != 'cancelled'",
                 (run_id, task, phase, json.dumps(state), now, now),
             )
 
@@ -68,6 +84,55 @@ class RunStore:
                 "SELECT id, task, phase, created, updated FROM runs ORDER BY updated DESC LIMIT ?", (limit,)
             ).fetchall()
         return [dict(zip(["id", "task", "phase", "created", "updated"], r)) for r in rows]
+
+    # ------------------------------------------------------------------ tasks (MCP tasks extension)
+
+    def create_task(self, task_id: str, run_id: str, *, owner: str | None, ttl_ms: int | None,
+                    status_message: str | None = None, now: float | None = None) -> None:
+        now = time.time() if now is None else now
+        with self._lock, self._db:
+            self._db.execute(
+                "INSERT INTO tasks(id, run_id, owner, created, updated, ttl_ms, status_message) VALUES (?,?,?,?,?,?,?)",
+                (task_id, run_id, owner, now, now, ttl_ms, status_message),
+            )
+
+    def get_task(self, task_id: str) -> dict[str, Any] | None:
+        """The task row (answers and error decoded) plus `run_updated`, when its run last changed."""
+        cols = ", ".join(f"t.{c}" for c in _TASK_COLUMNS)
+        with self._lock:
+            row = self._db.execute(
+                f"SELECT {cols}, r.updated FROM tasks t LEFT JOIN runs r ON r.id = t.run_id WHERE t.id=?", (task_id,)
+            ).fetchone()
+        if row is None:
+            return None
+        task = dict(zip(_TASK_COLUMNS, row[:-1]))
+        task["run_updated"] = row[-1]
+        task["answers"] = json.loads(task["answers"] or "{}")
+        task["error"] = json.loads(task["error"]) if task["error"] else None
+        return task
+
+    def update_task(self, task_id: str, **fields: Any) -> None:
+        """Set any of status_message, answers (dict), error (dict); `updated` is stamped automatically."""
+        allowed = {"status_message", "answers", "error"}
+        if not fields or not set(fields) <= allowed:
+            raise ValueError(f"update_task takes {sorted(allowed)}")
+        values = {k: (json.dumps(v) if k in ("answers", "error") and v is not None else v) for k, v in fields.items()}
+        sets = ", ".join(f"{k}=?" for k in values)
+        with self._lock, self._db:
+            self._db.execute(f"UPDATE tasks SET {sets}, updated=? WHERE id=?", (*values.values(), time.time(), task_id))
+
+    def delete_task(self, task_id: str) -> None:
+        with self._lock, self._db:
+            self._db.execute("DELETE FROM tasks WHERE id=?", (task_id,))
+
+    def expired_tasks(self, now: float | None = None) -> list[tuple[str, str]]:
+        """(task id, run id) of every task handle whose TTL has passed."""
+        now = time.time() if now is None else now
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT id, run_id FROM tasks WHERE ttl_ms IS NOT NULL AND created + ttl_ms / 1000.0 < ?", (now,)
+            ).fetchall()
+        return [(r[0], r[1]) for r in rows]
 
     def log(self, run_id: str, kind: str, agent: str | None = None, **data: Any) -> None:
         with self._lock, self._db:

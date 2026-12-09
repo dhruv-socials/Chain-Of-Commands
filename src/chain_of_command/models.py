@@ -156,6 +156,10 @@ class RunPhase(StrEnum):
     ASSEMBLING = "assembling"
     DONE = "done"
     FAILED = "failed"
+    CANCELLED = "cancelled"  # stopped through tasks/cancel; final, never overwritten
+
+
+TERMINAL_PHASES = frozenset({RunPhase.DONE, RunPhase.FAILED, RunPhase.CANCELLED})
 
 
 class RunResult(BaseModel):

@@ -29,6 +29,7 @@ from .models import (
     MessageType,
     Plan,
     Question,
+    TERMINAL_PHASES,
     RunPhase,
     RunResult,
     SearchRecord,
@@ -96,7 +97,7 @@ class Orchestrator:
         st = self.state(run_id)
         if st is None:
             raise KeyError(f"unknown run {run_id}")
-        if st.phase in (RunPhase.DONE, RunPhase.FAILED):
+        if st.phase in TERMINAL_PHASES:
             return st
         if st.phase == RunPhase.NEEDS_INPUT:
             if answers is None:
@@ -148,6 +149,29 @@ class Orchestrator:
         await self._finish(st, evidence, ledger, bus, meter, t0)
         await report("Done", 1.0)
         return st
+
+    def cancel(self, run_id: str) -> bool:
+        """Mark a run cancelled. Final: the store ignores later saves of it, so a round still in flight
+        cannot bring it back. Returns False when the run is unknown or already finished."""
+        st = self.state(run_id)
+        if st is None or st.phase in TERMINAL_PHASES:
+            return False
+        st.phase = RunPhase.CANCELLED
+        st.pending_question_ids = []
+        self._save(st)
+        self.store.log(run_id, "cancelled")
+        return True
+
+    def interrupt(self, run_id: str, reason: str) -> bool:
+        """Mark a run failed because its execution was cut off (e.g. the server stopped mid-run)."""
+        st = self.state(run_id)
+        if st is None or st.phase in TERMINAL_PHASES:
+            return False
+        st.phase = RunPhase.FAILED
+        st.error = reason
+        self._save(st)
+        self.store.log(run_id, "interrupted", reason=reason)
+        return True
 
     # ------------------------------------------------------------------ the loop
 

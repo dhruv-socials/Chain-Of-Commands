@@ -35,7 +35,7 @@ Requires Python 3.11+.
 pip install -e ".[llm,dev]"
 coc demo                  # offline demo with a rule-based fake model, no API key needed
 coc demo --search         # the same, with offline canned web pages for the workers to search
-pytest                    # 46 tests, all offline
+pytest                    # 62 tests, all offline
 ```
 
 ## Use it from Claude Desktop
@@ -63,6 +63,25 @@ pytest                    # 46 tests, all offline
 Built on the official Python SDK (`mcp` 2.3), which implements spec **2026-07-28**. When the team needs information, `run_task` returns an `input_required` result (a Multi Round-Trip Request) with one form per question. The client shows the forms and retries the call with the answers. The run id travels in the SDK-sealed `request_state`, and the run's state lives in SQLite, so any server instance can resume it.
 
 Clients without form (elicitation) support get `status: "needs_input"` plus the questions, and use `answer_questions` instead.
+
+### Long runs as tasks
+
+A run can take minutes. Clients that support the MCP tasks extension (`io.modelcontextprotocol/tasks`, for spec 2026-07-28) don't have to wait inside one `run_task` call. If the client declares the extension on its `tools/call` request, `run_task` returns a task handle at once (`resultType: "task"`) and the run continues in the background:
+
+| Method | What it does here |
+|---|---|
+| `tasks/get` | The task's status: `working` (with a progress message), `input_required` (the team's questions as elicitation forms in `inputRequests`), `completed` (`result` is exactly what `run_task` returns without tasks), `cancelled`, or `failed`. |
+| `tasks/update` | Answers questions with `inputResponses`, keyed by question id. Answers can arrive in several updates; the run resumes once every open question has one. A declined or empty answer becomes a gap, never a guess. |
+| `tasks/cancel` | Stops the run. Claims verified before the cancel stay visible through `get_claims`. |
+
+Clients that don't declare the extension get the synchronous behaviour above, unchanged.
+
+- **Status comes from the stored run.** Every instance sharing the database reports the same status, and a task waiting for answers survives a server restart.
+- **A run that fails is still `completed`.** For example, every worker crashed on a bad API key. Its `result` reports the failure, as it would without tasks. `failed` is used only when the server stopped while the task was running: the run is marked interrupted and the task reports a JSON-RPC internal error. If the process is killed outright, a task that was mid-run stays `working` until its TTL runs out.
+- **Security.** Task ids carry 192 random bits. When the transport authenticates callers, a task is visible only to the caller that created it; anyone else gets "Task not found".
+- **Settings** in the `tasks:` section: `enabled`, `ttl_ms` (default 24 hours, after which the handle is deleted and an unfinished run is stopped) and `poll_interval_ms` (default 2000).
+- Python clients on the same SDK can pass `chain_of_command.tasks.TasksClient(on_input=...)` to `mcp.Client(extensions=[...])`. `call_tool("run_task", ...)` then polls the task and returns the final result.
+- Task status notifications (`notifications/tasks` via `subscriptions/listen`) are optional in the spec and not implemented; poll `tasks/get`.
 
 ## Web search
 
@@ -122,6 +141,7 @@ Add your own tasks in the same format. Traps are scored with transparent regex p
 ```
 src/chain_of_command/
   server.py          MCP server and tools
+  tasks.py           MCP tasks extension: run_task as a background task (+ a small client helper)
   orchestrator.py    the run loop: plan → work → review → revise → ask → assemble; pause/resume
   agents/            commander, worker, reviewers, assembler
   ledger.py          claim ledger
@@ -133,7 +153,7 @@ src/chain_of_command/
   store.py           SQLite run state + event log (audit trail)
   demo.py            offline rule-based model
   eval/              runner (arms, compute matching, simulated caller), metrics, report, tasks
-tests/               46 offline tests
+tests/               62 offline tests
 ```
 
 ## Security notes
@@ -145,6 +165,5 @@ tests/               46 offline tests
 
 ## Not done yet (next steps)
 
-- **MCP Tasks extension.** Long runs currently happen inside one `run_task` call, with progress notifications.
 - **A larger, hand-labelled trap set.** Plus calibrating the judge against human labels, and an injection test set.
 - **A live "mission control" UI** built on the event log.

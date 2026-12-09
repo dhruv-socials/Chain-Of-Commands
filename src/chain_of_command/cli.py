@@ -49,8 +49,8 @@ async def _interactive(orch: Orchestrator, task: str, docs: list[Document], auto
                 ans = input("> (leave empty to decline) ").strip()
             answers[qid] = ans or None
         st = await orch.advance(st.run_id, answers=answers, progress=progress_fn())
-    if st.phase == RunPhase.FAILED:
-        print(f"\nRun failed: {st.error}")
+    if st.phase != RunPhase.DONE:
+        print(f"\nRun {st.phase.value}: {st.error or 'no result'}")
         return
     r = st.result
     print("\n" + "=" * 70)
