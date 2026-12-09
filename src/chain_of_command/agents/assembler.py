@@ -1,4 +1,5 @@
-"""The assembler writes the final answer from supported claims only, then the gaps are appended verbatim."""
+"""The assembler writes the final answer from supported claims only, then appends the web sources those claims
+quote and the gaps, verbatim."""
 
 from __future__ import annotations
 
@@ -6,7 +7,7 @@ import re
 
 from ..config import Settings
 from ..llm import BudgetExceeded, Meter
-from ..models import Claim, ClaimType, Gap, Question
+from ..models import Claim, ClaimType, Document, Gap, Question
 from ..prompts import ASSEMBLER_SYSTEM, assembler_user
 
 _CITE = re.compile(r"\[(c\d+)\]")
@@ -52,7 +53,20 @@ def gaps_section(gaps: list[Gap]) -> str:
     return "\n".join(lines)
 
 
-async def assemble(task: str, claims: list[Claim], gaps: list[Gap], questions: list[Question], meter: Meter, settings: Settings) -> tuple[str, dict]:
+def sources_section(claims: list[Claim], documents: list[Document]) -> str:
+    """Pages with a URL that the supported claims quote, so a reader can open them."""
+    cited = {s.doc_id for c in claims for s in c.sources}
+    pages = [d for d in documents if d.url and d.id in cited]
+    if not pages:
+        return ""
+    lines = ["", "", "## Web sources", ""]
+    for d in pages:
+        lines.append(f"- {d.id}: {d.title or d.url} <{d.url}>")
+    return "\n".join(lines)
+
+
+async def assemble(task: str, claims: list[Claim], gaps: list[Gap], questions: list[Question], meter: Meter,
+                   settings: Settings, documents: list[Document] | None = None) -> tuple[str, dict]:
     """Return (markdown answer, stats)."""
     stats = {"removed_citations": 0, "used_fallback": False}
     if not claims:
@@ -70,4 +84,4 @@ async def assemble(task: str, claims: list[Claim], gaps: list[Gap], questions: l
         except (BudgetExceeded, ValueError):
             body = fallback_answer(claims)
             stats["used_fallback"] = True
-    return body + gaps_section(gaps), stats
+    return body + sources_section(claims, documents or []) + gaps_section(gaps), stats

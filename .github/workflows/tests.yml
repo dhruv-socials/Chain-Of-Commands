@@ -2,7 +2,7 @@ name: tests
 
 on:
   push:
-    branches: [main]
+    branches: [master]
   pull_request:
 
 jobs:
@@ -21,3 +21,4 @@ jobs:
       - run: pip install -e ".[dev]"
       - run: pytest -q
       - run: coc demo
+      - run: coc demo --search

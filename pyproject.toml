@@ -11,6 +11,7 @@ requires-python = ">=3.11"
 license = { text = "Apache-2.0" }
 dependencies = [
     "mcp>=2.3,<3",
+    "httpx2>=2.10",  # web search providers (already required by mcp)
     "pydantic>=2.7",
     "pyyaml>=6",
 ]

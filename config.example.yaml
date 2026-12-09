@@ -29,6 +29,14 @@ budget:
   max_workers: 5
   max_messages_per_agent: 20
 
+search:                       # web search for workers; off by default (queries leave your machine)
+  provider: none              # none | tavily | brave
+  # api_key_env: TAVILY_API_KEY   # default: TAVILY_API_KEY for tavily, BRAVE_API_KEY for brave
+  max_results: 3              # results kept per query
+  max_queries_per_run: 6
+  max_queries_per_turn: 2     # per worker reply
+  timeout_s: 20
+
 features:                     # switches used by the evaluation ablations
   reviewers: true
   consistency_review: true

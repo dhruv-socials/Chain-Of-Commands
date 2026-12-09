@@ -16,6 +16,17 @@ class Document(BaseModel):
     text: str
     kind: Literal["document", "web", "user_answer"] = "document"
     url: str | None = None
+    query: str | None = Field(None, description="The web search query that found this document (search results only)")
+
+
+class SearchRecord(BaseModel):
+    """One web search a worker asked for, and the documents it produced."""
+
+    query: str
+    requested_by: str
+    round: int = 0
+    doc_ids: list[str] = Field(default_factory=list)
+    error: str | None = None
 
 
 class ClaimType(StrEnum):

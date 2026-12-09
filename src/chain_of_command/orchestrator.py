@@ -16,7 +16,7 @@ from .agents import assemble, consistency_review, evidence_review, make_plan, ru
 from .agents.worker import WorkerOutput
 from .bus import MessageBus
 from .config import Settings
-from .evidence import EvidenceStore, normalize
+from .evidence import EvidenceStore, SearchProvider, normalize
 from .ledger import ClaimLedger
 from .llm import BudgetExceeded, LLMClient, Meter
 from .models import (
@@ -31,6 +31,8 @@ from .models import (
     Question,
     RunPhase,
     RunResult,
+    SearchRecord,
+    Subtask,
     Usage,
 )
 from .store import RunStore
@@ -55,6 +57,7 @@ class RunState(BaseModel):
     question_rounds: int = 0
     contradictions: list[Contradiction] = Field(default_factory=list)
     uncovered: dict[str, str] = Field(default_factory=dict)
+    searches: list[SearchRecord] = Field(default_factory=list)
     budget_note: str | None = None
     usage: Usage = Field(default_factory=Usage)
     usage_by_role: dict[str, Usage] = Field(default_factory=dict)
@@ -64,10 +67,12 @@ class RunState(BaseModel):
 
 
 class Orchestrator:
-    def __init__(self, llm: LLMClient, settings: Settings | None = None, store: RunStore | None = None):
+    def __init__(self, llm: LLMClient, settings: Settings | None = None, store: RunStore | None = None,
+                 search: SearchProvider | None = None):
         self.llm = llm
         self.settings = settings or Settings()
         self.store = store or RunStore(self.settings.db_path)
+        self.search = search  # None = workers cannot search the web
 
     # ------------------------------------------------------------------ public API
 
@@ -118,7 +123,7 @@ class Orchestrator:
         try:
             if st.phase == RunPhase.PLANNING:
                 await report("Commander is planning", 0.05)
-                st.plan = await make_plan(st.task, evidence.all(), meter, cfg)
+                st.plan = await make_plan(st.task, evidence.all(), meter, cfg, web_search=self.search is not None)
                 st.phase = RunPhase.WORKING
                 self.store.log(run_id, "plan", "commander", plan=st.plan.model_dump())
                 self._sync(st, ledger, bus, meter, t0)
@@ -170,7 +175,8 @@ class Orchestrator:
             results = await asyncio.gather(*[
                 run_worker(task=st.task, subtask=subtasks[n], teammates=[m for m in names if m != n], evidence=evidence,
                            ledger=ledger, feedback=st.feedback.get(n, []), inbox=bus.render_inbox(n),
-                           revision=st.round, meter=meter, settings=cfg)
+                           revision=st.round, meter=meter, settings=cfg, searches_left=self._searches_left(st),
+                           past_searches=[s for s in st.searches if s.requested_by == n])
                 for n in active
             ], return_exceptions=True)
             # One worker's failure must not throw away its teammates' finished (and paid-for) work.
@@ -230,6 +236,8 @@ class Orchestrator:
                         st.feedback.setdefault(c.author, []).append(f'Claim "{c.text}" was rejected: {v.reason}.')
                         bus.send(MessageType.VERDICT, "evidence_reviewer", c.author, f"[{c.id}] rejected: {v.reason}", round=st.round)
 
+            await self._run_searches(st, outputs, evidence, subtasks, report)
+
             if new_questions and st.question_rounds >= cfg.budget.max_question_rounds:
                 for q in new_questions:  # asked too often: record as unanswered instead of pausing again
                     st.questions.append(q)
@@ -275,6 +283,83 @@ class Orchestrator:
                 break
             st.round += 1
         return False
+
+    # ------------------------------------------------------------------ web search
+
+    def _searches_left(self, st: RunState) -> int | None:
+        """None = search not configured. 0 in the last round too: results would arrive after the last worker turn."""
+        if self.search is None:
+            return None
+        if st.round >= self.settings.budget.max_revision_rounds:
+            return 0
+        return max(0, self.settings.search.max_queries_per_run - len(st.searches))
+
+    async def _run_searches(self, st: RunState, outputs: list[WorkerOutput], evidence: EvidenceStore,
+                            subtasks: dict[str, Subtask], report) -> None:
+        """Run the searches workers asked for. Results become citable documents, and each worker that got
+        results runs again next round to use them. Failures are logged, never fatal."""
+        requests = [(out.subtask_id, q) for out in outputs for q in out.searches]
+        if not requests or self.search is None:
+            return
+        cfg = self.settings.search
+        done = {normalize(s.query) for s in st.searches}
+        todo: list[tuple[str, str]] = []
+        for who, q in requests:
+            key = normalize(q)
+            reason = None
+            if st.round >= self.settings.budget.max_revision_rounds:
+                reason = "no revision round left to use the results"
+            elif key in done:
+                reason = "already searched in this run"
+            elif len(st.searches) + len(todo) >= cfg.max_queries_per_run:
+                reason = "search limit for this run reached"
+            if reason:
+                self.store.log(st.run_id, "search_skipped", who, query=q, reason=reason)
+                continue
+            done.add(key)
+            todo.append((who, q))
+        if not todo:
+            return
+
+        await report(f"Round {st.round}: {len(todo)} web search(es)", min(0.85, 0.25 + 0.2 * st.round))
+        results = await asyncio.gather(*[self.search.search(q, cfg.max_results) for _, q in todo], return_exceptions=True)
+        known_urls = {d.url: d.id for d in st.documents if d.url}
+        for (who, q), res in zip(todo, results):
+            rec = SearchRecord(query=q, requested_by=who, round=st.round)
+            if isinstance(res, BaseException) and not isinstance(res, Exception):
+                raise res
+            if isinstance(res, Exception):
+                rec.error = f"{type(res).__name__}: {res}"[:300]
+            else:
+                for doc in res[: cfg.max_results]:
+                    if doc.url and doc.url in known_urls:  # same page found again: reuse it
+                        if known_urls[doc.url] not in rec.doc_ids:
+                            rec.doc_ids.append(known_urls[doc.url])
+                        continue
+                    doc = doc.model_copy(update={"id": self._new_web_id(st), "kind": "web", "query": q})
+                    st.documents.append(doc)
+                    evidence.add(doc)
+                    if doc.url:
+                        known_urls[doc.url] = doc.id
+                    rec.doc_ids.append(doc.id)
+            if rec.doc_ids:
+                contract = subtasks[who].contract
+                if contract.doc_ids:  # an empty list already means "every document"
+                    contract.doc_ids += [d for d in rec.doc_ids if d not in contract.doc_ids]
+                if who not in st.rerun:
+                    st.rerun.append(who)
+            st.searches.append(rec)
+            docs = {d.id: d for d in st.documents}
+            self.store.log(st.run_id, "search", who, query=q, round=st.round, error=rec.error,
+                           results=[{"id": i, "title": docs[i].title, "url": docs[i].url} for i in rec.doc_ids])
+
+    @staticmethod
+    def _new_web_id(st: RunState) -> str:
+        used = {d.id for d in st.documents}
+        n = sum(1 for d in st.documents if d.query is not None) + 1
+        while f"web{n}" in used:
+            n += 1
+        return f"web{n}"
 
     # ------------------------------------------------------------------ helpers
 
@@ -337,7 +422,7 @@ class Orchestrator:
             ledger.set_status(c.id, ClaimStatus.UNVERIFIED)
         gaps = self._gaps(st, ledger)
         supported = ledger.supported()
-        answer, stats = await assemble(st.task, supported, gaps, st.questions, meter, self.settings)
+        answer, stats = await assemble(st.task, supported, gaps, st.questions, meter, self.settings, documents=st.documents)
         self._sync(st, ledger, bus, meter, t0)
         st.result = RunResult(
             run_id=st.run_id, answer=answer, mode=st.plan.mode if st.plan else "solo", supported_claims=supported,

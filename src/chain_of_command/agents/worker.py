@@ -8,7 +8,7 @@ from ..config import Settings
 from ..evidence import EvidenceStore
 from ..ledger import ClaimLedger
 from ..llm import Meter
-from ..models import Claim, ClaimType, MessageType, Question, Source, Subtask
+from ..models import Claim, ClaimType, MessageType, Question, SearchRecord, Source, Subtask
 from ..prompts import WORKER_SYSTEM, worker_user
 
 
@@ -18,6 +18,7 @@ class WorkerOutput:
     claims: list[Claim] = field(default_factory=list)
     questions: list[Question] = field(default_factory=list)
     messages: list[tuple[MessageType, str, str]] = field(default_factory=list)  # (type, to, body)
+    searches: list[str] = field(default_factory=list)  # web search queries
     notes: str = ""
     error: str | None = None
 
@@ -67,6 +68,11 @@ def _parse(raw: dict, subtask: Subtask, ledger: ClaimLedger, revision: int, team
         body = str(m.get("body", "")).strip()
         if body:
             out.messages.append((mtype, to, body))
+    for s in raw.get("searches") or []:
+        q = s.get("query") if isinstance(s, dict) else s
+        q = " ".join(str(q or "").split())[:300]
+        if q and q not in out.searches:
+            out.searches.append(q)
     return out
 
 
@@ -82,7 +88,10 @@ async def run_worker(
     revision: int,
     meter: Meter,
     settings: Settings,
+    searches_left: int | None = None,
+    past_searches: list[SearchRecord] | None = None,
 ) -> WorkerOutput:
+    """`searches_left` None = web search not configured; 0 = used up (any requested searches are dropped)."""
     docs = evidence.subset(subtask.contract.doc_ids)
     user = worker_user(
         task=task,
@@ -93,6 +102,9 @@ async def run_worker(
         inbox=inbox if settings.features.messaging else "(messaging disabled)",
         teammates=teammates,
         ask_caller=settings.features.ask_caller,
+        searches_left=searches_left,
+        max_queries_per_turn=settings.search.max_queries_per_turn,
+        past_searches=past_searches,
     )
     try:
         raw = await meter.json(role="worker", model=settings.models.worker, system=WORKER_SYSTEM, user=user,
@@ -106,4 +118,6 @@ async def run_worker(
         out.questions = []
     if not settings.features.messaging:
         out.messages = []
+    # The run-wide limit is enforced (and skips are logged) by the orchestrator; here only the per-turn cap applies.
+    out.searches = out.searches[: settings.search.max_queries_per_turn] if searches_left else []
     return out

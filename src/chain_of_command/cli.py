@@ -60,8 +60,11 @@ async def _interactive(orch: Orchestrator, task: str, docs: list[Document], auto
     for c in st.claims:
         stats[c.status.value] = stats.get(c.status.value, 0) + 1
     print(f"run_id={st.run_id} mode={r.mode} rounds={r.rounds} claims={stats} tokens={r.usage.total_tokens} cost=${r.usage.cost_usd:.4f}")
-    for ev in orch.store.events(st.run_id, kinds=["verdict"]):
-        if not ev["supported"]:
+    for ev in orch.store.events(st.run_id, kinds=["search", "verdict"]):
+        if ev["kind"] == "search":
+            found = ev["error"] or (", ".join(r["id"] for r in ev["results"]) or "no results")
+            print(f"  searched ({ev['agent']}): {ev['query']!r} -> {found}")
+        elif not ev["supported"]:
             print(f"  rejected {ev['claim_id']}: {ev['reason']}")
 
 
@@ -76,6 +79,7 @@ def main(argv: list[str] | None = None) -> None:
 
     d = sub.add_parser("demo", help="run a sample task offline with the demo model")
     d.add_argument("--answer", default="$1,500 per month", help="auto-answer for the team's question ('' to decline)")
+    d.add_argument("--search", action="store_true", help="let workers search canned offline web pages")
 
     r = sub.add_parser("run", help="run one task from the terminal")
     r.add_argument("task")
@@ -101,15 +105,17 @@ def main(argv: list[str] | None = None) -> None:
 
         serve(args.config, args.llm)
     elif args.cmd == "demo":
-        from .demo import DemoLLM
+        from .demo import DemoLLM, demo_search
 
-        orch = Orchestrator(DemoLLM(), settings, RunStore(":memory:"))
+        orch = Orchestrator(DemoLLM(), settings, RunStore(":memory:"), search=demo_search() if args.search else None)
         print(f"Task: {DEMO_TASK}\nDocuments: {', '.join(d.title for d in DEMO_DOCS)}\n")
         asyncio.run(_interactive(orch, DEMO_TASK, DEMO_DOCS, auto_answer=args.answer))
     elif args.cmd == "run":
         docs = [Document(id=Path(p).stem, title=Path(p).name, text=Path(p).read_text(encoding="utf-8", errors="replace"))
                 for p in args.doc]
-        orch = Orchestrator(_llm(args.llm, settings), settings, RunStore(settings.db_path))
+        from .search import make_search
+
+        orch = Orchestrator(_llm(args.llm, settings), settings, RunStore(settings.db_path), search=make_search(settings.search))
         asyncio.run(_interactive(orch, args.task, docs))
     elif args.cmd == "eval":
         from .eval.report import write_report

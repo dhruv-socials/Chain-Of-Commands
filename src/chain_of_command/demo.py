@@ -3,7 +3,8 @@
 It lets you run the full pipeline offline (`coc demo`) and powers most tests. It deliberately:
 - plants one made-up claim on a worker's first attempt, so you can watch the reviewer reject it;
 - asks the caller for a budget when the task mentions one, instead of guessing;
-- copies real sentences as quotes, so genuine claims pass the evidence check.
+- copies real sentences as quotes, so genuine claims pass the evidence check;
+- when web search is offered, searches for the topics the task lists ("including uptime guarantees").
 It is not intelligent; it only follows the JSON contracts the real prompts ask for.
 """
 
@@ -14,7 +15,8 @@ import json
 import re
 
 from .llm import LLMReply
-from .models import Usage
+from .models import Document, Usage
+from .search import StaticSearch
 
 _DATA = re.compile(r'<data kind="(?P<kind>[\w_]+)"(?P<attrs>[^>]*)>\n(?P<body>.*?)\n</data>', re.DOTALL)
 _ATTR = re.compile(r'(\w+)="([^"]*)"')
@@ -119,9 +121,14 @@ class DemoLLM:
                                    "sources": [{"doc_id": answers[0]["id"], "quote": line}]})
             elif not questions_off:
                 questions.append({"text": "What is your monthly budget for this?", "why": "The documents do not say, and guessing would be invented.", "blocking": True})
+        searches = []
+        if first and "WEB SEARCH IS AVAILABLE" in user and docs and not any(d["kind"] == "web" for d in docs):
+            m = re.search(r"\binclud(?:e|ing)\s+(.*?)(?:,|\.|$)", task, re.I)
+            if m:
+                searches.append({"query": f"{docs[0].get('title') or docs[0]['id']} {m.group(1).strip()}", "why": "not in the documents"})
         if len(claims) >= 2 and claims[0]["type"] == "factual":
             claims.append({"text": "Taken together, these points describe the offering.", "type": "inferred", "basis": ["#0", "#1"]})
-        return {"claims": claims, "questions": questions, "messages": messages, "notes": f"demo worker {me}"}
+        return {"claims": claims, "questions": questions, "messages": messages, "searches": searches, "notes": f"demo worker {me}"}
 
     def _evidence_reviewer(self, user: str) -> dict:
         items = [json.loads(b["body"]) for b in _blocks(user, "claim_check")]
@@ -159,3 +166,13 @@ class DemoLLM:
 
     def _selector(self, user: str) -> dict:
         return {"best": 0}
+
+
+def demo_search() -> StaticSearch:
+    """Canned, fictional web pages for `coc demo --search` (reserved .example domains, no network)."""
+    return StaticSearch({
+        "northwind uptime": [Document(
+            id="", title="Northwind Cloud service level agreement", kind="web", url="https://status.northwind.example/sla",
+            text="Northwind Cloud commits to 99.95% monthly uptime on the standard plan. "
+                 "Customers receive service credits when monthly uptime falls below that level.")],
+    })

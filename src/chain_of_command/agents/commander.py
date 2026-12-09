@@ -68,7 +68,7 @@ def _normalise(raw: dict, task: str, docs: list[Document], settings: Settings) -
     return Plan(mode="team", rationale=str(raw.get("rationale", "")), requirements=reqs, subtasks=subtasks)
 
 
-async def make_plan(task: str, docs: list[Document], meter: Meter, settings: Settings) -> Plan:
+async def make_plan(task: str, docs: list[Document], meter: Meter, settings: Settings, web_search: bool = False) -> Plan:
     if settings.features.force_solo:
         return solo_plan(task, [Requirement(id="r1", text=task)], "forced solo (baseline)")
     fixed = None if settings.features.dynamic_roles else FIXED_ROLES
@@ -77,7 +77,7 @@ async def make_plan(task: str, docs: list[Document], meter: Meter, settings: Set
             role="commander",
             model=settings.models.commander,
             system=COMMANDER_SYSTEM,
-            user=commander_user(task, docs, settings.budget.max_workers, settings.features.allow_solo, fixed),
+            user=commander_user(task, docs, settings.budget.max_workers, settings.features.allow_solo, fixed, web_search),
             temperature=settings.models.temperature,
         )
         if not isinstance(raw, dict):

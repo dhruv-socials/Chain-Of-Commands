@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+**Web search**
+- Workers can search the web for public facts the documents lack. Off by default; set `search.provider` to `tavily` or `brave` and the matching API key (`TAVILY_API_KEY` / `BRAVE_API_KEY`, or `search.api_key_env`).
+- Each result becomes a citable `web` document (`web1`, `web2` …). Claims built on it pass the same verbatim quote check and evidence review as any other. The worker that searched runs again next round to cite the results.
+- Limits: `max_results`, `max_queries_per_run`, `max_queries_per_turn`. Repeated queries are not run twice, and nothing is searched in the last revision round. Skips are logged as `search_skipped`; failures are logged on the search and never fail the run.
+- The final answer lists the web pages its claims quote under "Web sources". `get_result` adds `web_sources` and `searches`; `get_claims` adds the URL to web sources.
+- `coc demo --search` shows the flow offline with canned pages. `coc run` and `coc serve` use the configured provider.
+- The server refuses to start when a provider is set but its key is missing.
+- Document prompts now include the source URL when there is one.
+
+**Other**
+- GitHub Actions now runs on pushes to `master` (it was set to `main`, which this repo does not have).
+- 13 new tests (46 total).
+
 ## 0.2.0
 
 **Models**

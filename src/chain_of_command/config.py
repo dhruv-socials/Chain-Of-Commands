@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import yaml
 from pydantic import BaseModel, Field
@@ -56,10 +56,22 @@ class FeatureFlags(BaseModel):
     force_solo: bool = False  # single-agent baselines: skip the Commander, one worker
 
 
+class SearchConfig(BaseModel):
+    """Web search for workers. Off by default: queries leave your machine, and web text is untrusted."""
+
+    provider: Literal["none", "tavily", "brave"] = "none"
+    api_key_env: str | None = Field(None, description="Env var holding the API key; default TAVILY_API_KEY or BRAVE_API_KEY")
+    max_results: int = Field(3, ge=1, le=10, description="Results kept per query")
+    max_queries_per_run: int = Field(6, ge=0)
+    max_queries_per_turn: int = Field(2, ge=1, description="Queries one worker may ask for in one reply")
+    timeout_s: float = 20
+
+
 class Settings(BaseModel):
     models: ModelConfig = Field(default_factory=ModelConfig)
     budget: BudgetConfig = Field(default_factory=BudgetConfig)
     features: FeatureFlags = Field(default_factory=FeatureFlags)
+    search: SearchConfig = Field(default_factory=SearchConfig)
     db_path: str = "chain_of_command.db"
 
     @classmethod

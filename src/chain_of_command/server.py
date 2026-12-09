@@ -24,13 +24,15 @@ from .config import Settings
 from .llm import LLMClient, LiteLLMClient
 from .models import ClaimStatus, Document, RunPhase
 from .orchestrator import Orchestrator, RunState
+from .search import make_search
 from .store import RunStore
 
 INSTRUCTIONS = """Chain of Command runs a reviewed team of AI agents on a task and returns an answer in which every
 factual claim is backed by a quoted source, with anything unverified listed as a gap.
 Use run_task for substantial, multi-part research or analysis tasks, and pass the source documents' text.
 If the team needs facts that are not in the documents, it asks you instead of guessing.
-Use get_claims to see every claim with its evidence, and get_trace for the full audit trail."""
+Use get_claims to see every claim with its evidence, and get_trace for the full audit trail.
+If web search is configured, workers may search for public facts; web results are quoted and checked like any document."""
 
 
 class DocumentIn(BaseModel):
@@ -176,6 +178,9 @@ def build_server(orchestrator: Orchestrator) -> MCPServer:
         r = st.result
         return {**_summary(st), "gap_list": [g.model_dump() for g in r.gaps],
                 "contradictions": [c.model_dump() for c in r.contradictions],
+                "web_sources": [{"id": d.id, "title": d.title, "url": d.url, "query": d.query}
+                                for d in st.documents if d.query is not None],
+                "searches": [s.model_dump() for s in st.searches],
                 "usage_by_role": {k: v.model_dump() for k, v in st.usage_by_role.items()}}
 
     @mcp.tool()
@@ -192,7 +197,13 @@ def build_server(orchestrator: Orchestrator) -> MCPServer:
             except ValueError:
                 return {"error": f"unknown status {status}"}
             claims = [c for c in claims if c.status == want]
-        return {"run_id": run_id, "count": len(claims), "claims": [c.model_dump(mode="json") for c in claims]}
+        urls = {d.id: d.url for d in st.documents if d.url}
+        out = [c.model_dump(mode="json") for c in claims]
+        for c in out:
+            for s in c["sources"]:
+                if s["doc_id"] in urls:
+                    s["url"] = urls[s["doc_id"]]
+        return {"run_id": run_id, "count": len(out), "claims": out}
 
     @mcp.tool()
     async def get_trace(run_id: str, kinds: list[str] | None = None, limit: int = 200) -> dict:
@@ -225,7 +236,7 @@ def make_llm(name: str | None = None, settings: Settings | None = None) -> LLMCl
 
 def main(config: str | None = None, llm: str | None = None) -> None:
     settings = Settings.load(config)
-    orch = Orchestrator(make_llm(llm, settings), settings, RunStore(settings.db_path))
+    orch = Orchestrator(make_llm(llm, settings), settings, RunStore(settings.db_path), search=make_search(settings.search))
     build_server(orch).run("stdio")
 
 
