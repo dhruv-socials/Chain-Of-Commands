@@ -46,6 +46,23 @@ async def test_meter_enforces_budget_and_reserve():
     assert m.usage.calls == 3
 
 
+async def test_parallel_calls_reserve_their_tokens_so_the_budget_holds():
+    import asyncio
+
+    async def slow(system, user):
+        await asyncio.sleep(0.05)  # all five start before any of them is charged
+        return "{}"
+
+    llm = ScriptedLLM({"worker": slow}, tokens_per_call=400)
+    m = Meter(llm, max_tokens=1000, max_seconds=60)
+    prompt = "x" * 1596  # about 400 tokens, the real cost of each call
+    results = await asyncio.gather(*[m.complete(role="worker", model="x", system="", user=prompt) for _ in range(5)],
+                                   return_exceptions=True)
+    refused = [r for r in results if isinstance(r, BudgetExceeded)]
+    assert len(refused) == 3 and m.usage.total_tokens == 800 <= m.max_tokens  # before: all 5 ran, 2,000 tokens
+    assert m.in_flight == 0
+
+
 def test_bus_caps_and_loop_guard():
     bus = MessageBus(max_per_agent=3, max_repeats=2)
     assert bus.send(MessageType.CHALLENGE, "s1", "s2", "check c3")

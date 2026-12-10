@@ -156,7 +156,11 @@ class BudgetExceeded(Exception):
 
 
 class Meter:
-    """Wraps an LLMClient: charges every call to a run's budget and records usage per role."""
+    """Wraps an LLMClient: charges every call to a run's budget and records usage per role.
+
+    Calls made at the same time (parallel workers) each reserve their estimated cost while they run, so they
+    cannot all pass the budget check before any of them is charged. The token cap can then be overshot only by
+    the estimation error, not by a whole round of calls."""
 
     def __init__(self, client: LLMClient, max_tokens: int, max_seconds: float, reserve: float = 0.0):
         self.client = client
@@ -166,22 +170,41 @@ class Meter:
         self.started = time.monotonic()
         self.usage = Usage()
         self.by_role: dict[str, Usage] = {}
+        self.in_flight = 0  # tokens reserved by calls that have not returned yet
 
     @property
     def remaining(self) -> int:
         return self.max_tokens - self.usage.total_tokens
 
-    def check(self, *, final: bool = False) -> None:
-        """Raise BudgetExceeded when out of tokens or time. Non-final calls may not touch the reserve."""
-        limit = 0 if final else self.reserve_tokens
-        if self.remaining <= limit:
+    def estimate(self, role: str, system: str, user: str) -> int:
+        """Expected tokens of one call: the prompt (about 4 characters a token) plus the average reply so far
+        for this role, else for any role, else nothing (no history yet)."""
+        past = self.by_role.get(role)
+        if not past or not past.calls:
+            past = self.usage
+        reply = past.output_tokens // past.calls if past.calls else 0
+        return (len(system) + len(user)) // 4 + 1 + reply
+
+    def check(self, *, final: bool = False, estimate: int = 0) -> None:
+        """Raise BudgetExceeded when out of tokens or time. Non-final calls may not touch the reserve, counting
+        what calls in flight and this call are expected to use. The final call may use everything left."""
+        if final:
+            if self.remaining <= 0:
+                raise BudgetExceeded(f"token budget exhausted ({self.usage.total_tokens}/{self.max_tokens})")
+            return
+        if self.remaining <= self.reserve_tokens or self.remaining - self.in_flight - estimate < self.reserve_tokens:
             raise BudgetExceeded(f"token budget exhausted ({self.usage.total_tokens}/{self.max_tokens})")
-        if not final and time.monotonic() - self.started > self.max_seconds:
+        if time.monotonic() - self.started > self.max_seconds:
             raise BudgetExceeded(f"time budget exhausted ({self.max_seconds}s)")
 
     async def complete(self, *, role: str, model: str, system: str, user: str, temperature: float | None = None, final: bool = False) -> LLMReply:
-        self.check(final=final)
-        reply = await self.client.complete(role=role, model=model, system=system, user=user, temperature=temperature)
+        estimate = 0 if final else self.estimate(role, system, user)
+        self.check(final=final, estimate=estimate)
+        self.in_flight += estimate
+        try:
+            reply = await self.client.complete(role=role, model=model, system=system, user=user, temperature=temperature)
+        finally:
+            self.in_flight -= estimate
         self.usage.add(reply.usage)
         self.by_role.setdefault(role, Usage()).add(reply.usage)
         return reply
