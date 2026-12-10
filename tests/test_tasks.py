@@ -326,3 +326,22 @@ def _run_id_from_events(orch: Orchestrator, task_id: str) -> str:
         if any(e.get("task_id") == task_id for e in orch.store.events(run["id"], kinds=["task_created"])):
             return run["id"]
     raise AssertionError("no run for task")
+
+
+async def test_a_task_whose_process_died_becomes_failed(tmp_path):
+    import time
+
+    store = RunStore(str(tmp_path / "runs.db"))
+    orch = _orch(store=store)
+
+    def dead_task(task_id: str) -> None:  # a run another process was executing when it was killed
+        run_id = orch.create("A run whose process was killed.")
+        store.create_task(task_id, run_id, owner=None, ttl_ms=None)
+        store.touch(run_id, now=time.time() - 3600)
+
+    dead_task("task_before_start")  # found by the sweep when the server starts
+    async with Client(build_server(orch), extensions=[_tasks_client()]) as c:
+        dead_task("task_while_running")  # found when someone asks for it
+        for task_id in ("task_before_start", "task_while_running"):
+            task = await get_task(c.session, task_id)
+            assert task["status"] == "failed" and task["error"]["message"] == INTERRUPTED, task_id

@@ -51,7 +51,7 @@ from pydantic import Field, TypeAdapter, ValidationError
 
 from .config import TasksConfig
 from .models import RunPhase
-from .orchestrator import Orchestrator, RunState
+from .orchestrator import STOPPED, Orchestrator, RunState
 
 if TYPE_CHECKING:
     from mcp.client.session import ClientSession
@@ -266,6 +266,14 @@ class RunTasks(Extension):
         if row["error"]:
             return {**self._fields(row, "failed", row["error"].get("message")), "error": row["error"]}
         st = self.orch.state(row["run_id"])
+        if st is not None and row["id"] not in self._jobs:
+            st = self.orch.reap_if_stale(st)
+        if st is not None and st.phase == RunPhase.FAILED and st.error == STOPPED:
+            # the process running it died (found now, or by the startup sweep): a task failure, as on shutdown
+            error = {"code": INTERNAL_ERROR, "message": INTERRUPTED}
+            self.store.update_task(row["id"], error=error, status_message=INTERRUPTED)
+            row = self.store.get_task(row["id"]) or {**row, "error": error}
+            return {**self._fields(row, "failed", INTERRUPTED), "error": error}
         if st is None:
             error = {"code": INTERNAL_ERROR, "message": "The task's run no longer exists"}
             return {**self._fields(row, "failed", error["message"]), "error": error}

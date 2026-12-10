@@ -126,3 +126,27 @@ async def test_uncited_fact_in_the_final_answer_is_removed_and_logged(vendor_doc
     assert "Here is what the sources establish:" in st.result.answer  # uncited filler without facts stays
     result = orch.store.events(st.run_id, kinds=["result"])[0]
     assert result["removed_sentences"] == ["Both vendors guarantee 99.9% uptime."]
+
+
+async def test_dead_runs_are_failed_but_live_ones_keep_their_heartbeat(vendor_docs):
+    import asyncio
+    import time
+
+    settings = Settings()
+    settings.runs.heartbeat_s = 0.05
+    settings.runs.stale_after_s = 0.3
+
+    class SlowWorkers(DemoLLM):
+        async def complete(self, **kw):
+            if kw["role"] == "worker":
+                await asyncio.sleep(0.5)  # longer than stale_after_s: only the heartbeat keeps the run alive
+            return await super().complete(**kw)
+
+    orch = Orchestrator(SlowWorkers(), settings, RunStore(":memory:"))
+    running = asyncio.ensure_future(orch.run("Compare these two vendors.", vendor_docs))
+    dead = orch.create("A run whose process was killed.")
+    orch.store.touch(dead, now=time.time() - 3600)
+    await asyncio.sleep(0.4)
+    assert orch.reap_stale() == [dead]
+    assert orch.state(dead).phase == RunPhase.FAILED and "stopped" in orch.state(dead).error
+    assert (await running).phase == RunPhase.DONE

@@ -42,6 +42,10 @@ tasks:                        # MCP tasks extension (for clients that declare it
   ttl_ms: 86400000            # task handles are kept 24 hours; then an unfinished run is stopped
   poll_interval_ms: 2000      # suggested polling interval sent to clients
 
+runs:                         # liveness of executing runs
+  heartbeat_s: 15             # how often an executing run records that it is alive
+  stale_after_s: 180          # silence after which a run counts as dead and is marked failed
+
 features:                     # switches used by the evaluation ablations
   reviewers: true
   consistency_review: true

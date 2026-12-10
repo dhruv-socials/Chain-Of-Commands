@@ -136,3 +136,14 @@ async def test_answer_questions_never_restarts_a_run_that_is_not_waiting():
         again = _json(await c.call_tool("answer_questions", {"run_id": stuck, "answers": {}}))
         assert again["error"] == "This run is not waiting for answers" and again["status"] == "planning"
         assert len(llm.calls) == calls
+
+
+async def test_status_of_a_run_whose_process_died_is_failed():
+    import time
+
+    orch = Orchestrator(DemoLLM(), Settings(), RunStore(":memory:"))
+    async with Client(build_server(orch)) as c:
+        run_id = orch.create("A run whose process was killed.")
+        orch.store.touch(run_id, now=time.time() - 3600)
+        status = _json(await c.call_tool("get_status", {"run_id": run_id}))
+        assert status["status"] == "failed" and "stopped" in status["error"]

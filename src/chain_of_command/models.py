@@ -160,6 +160,7 @@ class RunPhase(StrEnum):
 
 
 TERMINAL_PHASES = frozenset({RunPhase.DONE, RunPhase.FAILED, RunPhase.CANCELLED})
+ACTIVE_PHASES = frozenset({RunPhase.PLANNING, RunPhase.WORKING, RunPhase.ASSEMBLING})  # a process is executing it
 
 
 class RunResult(BaseModel):

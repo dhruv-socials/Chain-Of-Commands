@@ -28,6 +28,7 @@ from .models import (
     Message,
     MessageType,
     Plan,
+    ACTIVE_PHASES,
     Question,
     TERMINAL_PHASES,
     RunPhase,
@@ -39,6 +40,8 @@ from .models import (
 from .store import RunStore
 
 ProgressFn = Callable[[str, float, str], Awaitable[None]]
+
+STOPPED = "The server stopped before this run finished."
 
 
 class RunState(BaseModel):
@@ -105,7 +108,16 @@ class Orchestrator:
             if answers is None:
                 return st
             self._apply_answers(st, answers)
+        # The heartbeat is a plain asyncio task, not an anyio task group: a task group would wrap the run's own
+        # exceptions in an ExceptionGroup.
+        hb = asyncio.ensure_future(self._heartbeat(run_id))
+        try:
+            return await self._execute(st, progress)
+        finally:
+            hb.cancel()
 
+    async def _execute(self, st: RunState, progress: ProgressFn | None) -> RunState:
+        run_id = st.run_id
         cfg = self.settings
         meter = Meter(self.llm, cfg.budget.max_tokens_per_run, cfg.budget.max_seconds_per_run, cfg.budget.assembler_reserve)
         meter.usage = st.usage.model_copy()
@@ -163,6 +175,28 @@ class Orchestrator:
         self._save(st)
         self.store.log(run_id, "cancelled")
         return True
+
+    async def _heartbeat(self, run_id: str) -> None:
+        while True:
+            self.store.touch(run_id)
+            await asyncio.sleep(self.settings.runs.heartbeat_s)
+
+    def reap_if_stale(self, st: RunState) -> RunState:
+        """A run that is executing but whose process stopped beating its heartbeat is marked failed."""
+        if st.phase not in ACTIVE_PHASES:
+            return st
+        alive = self.store.last_alive(st.run_id)
+        if alive is not None and time.time() - alive > self.settings.runs.stale_after_s:
+            self.interrupt(st.run_id, STOPPED)
+            return self.state(st.run_id) or st
+        return st
+
+    def reap_stale(self) -> list[str]:
+        """Mark every dead run failed (called when a server starts)."""
+        dead = self.store.stale_runs(self.settings.runs.stale_after_s)
+        for run_id in dead:
+            self.interrupt(run_id, STOPPED)
+        return dead
 
     def interrupt(self, run_id: str, reason: str) -> bool:
         """Mark a run failed because its execution was cut off (e.g. the server stopped mid-run)."""

@@ -76,12 +76,20 @@ class TasksConfig(BaseModel):
     poll_interval_ms: int = Field(2000, ge=100, description="Suggested polling interval sent to clients")
 
 
+class RunsConfig(BaseModel):
+    """Liveness: a run whose process stops beating its heartbeat is marked failed instead of staying "working"."""
+
+    heartbeat_s: float = Field(15, gt=0, description="How often an executing run records that it is alive")
+    stale_after_s: float = Field(180, gt=0, description="Silence after which an executing run counts as dead")
+
+
 class Settings(BaseModel):
     models: ModelConfig = Field(default_factory=ModelConfig)
     budget: BudgetConfig = Field(default_factory=BudgetConfig)
     features: FeatureFlags = Field(default_factory=FeatureFlags)
     search: SearchConfig = Field(default_factory=SearchConfig)
     tasks: TasksConfig = Field(default_factory=TasksConfig)
+    runs: RunsConfig = Field(default_factory=RunsConfig)
     db_path: str = "chain_of_command.db"
 
     @classmethod

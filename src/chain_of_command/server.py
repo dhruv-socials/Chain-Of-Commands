@@ -156,7 +156,7 @@ def build_server(orchestrator: Orchestrator) -> MCPServer:
         st = orch.state(run_id)
         if st is None or (st.owner is not None and st.owner != principal()):
             return None
-        return st
+        return orch.reap_if_stale(st)  # a run whose process died shows as failed, not "working" forever
 
     tasks = None
     if orch.settings.tasks.enabled:
@@ -165,6 +165,7 @@ def build_server(orchestrator: Orchestrator) -> MCPServer:
 
     @asynccontextmanager
     async def lifespan(_server: MCPServer) -> AsyncIterator[dict[str, Any]]:
+        orch.reap_stale()  # runs left mid-way by a process that died
         if tasks is None:
             yield {}
             return

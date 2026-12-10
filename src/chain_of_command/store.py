@@ -18,7 +18,8 @@ CREATE TABLE IF NOT EXISTS runs (
     state TEXT NOT NULL,
     created REAL NOT NULL,
     updated REAL NOT NULL,
-    owner TEXT
+    owner TEXT,
+    heartbeat REAL
 );
 CREATE TABLE IF NOT EXISTS events (
     run_id TEXT NOT NULL,
@@ -60,6 +61,8 @@ class RunStore:
             cols = {row[1] for row in self._db.execute("PRAGMA table_info(runs)")}
             if "owner" not in cols:
                 self._db.execute("ALTER TABLE runs ADD COLUMN owner TEXT")
+            if "heartbeat" not in cols:
+                self._db.execute("ALTER TABLE runs ADD COLUMN heartbeat REAL")
 
     @staticmethod
     def new_run_id() -> str:
@@ -87,6 +90,30 @@ class RunStore:
         with self._lock:
             row = self._db.execute("SELECT phase FROM runs WHERE id=?", (run_id,)).fetchone()
         return row[0] if row else None
+
+    # ------------------------------------------------------------------ liveness
+
+    def touch(self, run_id: str, now: float | None = None) -> None:
+        """Record that the process executing this run is still alive."""
+        with self._lock, self._db:
+            self._db.execute("UPDATE runs SET heartbeat=? WHERE id=?", (time.time() if now is None else now, run_id))
+
+    def last_alive(self, run_id: str) -> float | None:
+        """When the run last showed a sign of life: its heartbeat, or its last save."""
+        with self._lock:
+            row = self._db.execute("SELECT COALESCE(heartbeat, updated) FROM runs WHERE id=?", (run_id,)).fetchone()
+        return row[0] if row else None
+
+    def stale_runs(self, older_than_s: float, now: float | None = None) -> list[str]:
+        """Runs that are executing (not waiting for answers, not finished) but have shown no sign of life for
+        `older_than_s` seconds: the process running them is gone."""
+        cutoff = (time.time() if now is None else now) - older_than_s
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT id FROM runs WHERE phase IN ('planning', 'working', 'assembling') "
+                "AND COALESCE(heartbeat, updated) < ?", (cutoff,)
+            ).fetchall()
+        return [r[0] for r in rows]
 
     def list_runs(self, limit: int = 20, owner: str | None = None, everyone: bool = True) -> list[dict[str, Any]]:
         """Most recent runs. With everyone=False, only runs without an owner and runs of `owner`."""
