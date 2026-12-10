@@ -160,6 +160,11 @@ class DemoLLM:
             lines.append(f"- {prefix}{text} [{cid}]")
         return "\n".join(lines)
 
+    def _answer_reviewer(self, user: str) -> dict:
+        # crude stand-in: an uncited sentence with a number in it states a fact
+        return {"sentences": [{"id": b["id"], "adds_fact": bool(re.search(r"\d", b["body"])), "reason": "demo rule"}
+                              for b in _blocks(user, "sentence")]}
+
     def _judge(self, user: str) -> dict:
         items = [json.loads(b["body"]) for b in _blocks(user, "claim_check")]
         return {"verdicts": [{"id": i["id"], "supported": True} for i in items]}

@@ -21,9 +21,17 @@
 - `chain_of_command.tasks.TasksClient`: a client extension that resolves task handles transparently, for Python clients on the same SDK.
 - New `tasks:` settings: `enabled`, `ttl_ms`, `poll_interval_ms`.
 
+**Answer review**
+- The final answer's sentences that cite no claim are now checked by the reviewer model. Sentences that add a fact the verified claims don't state are removed and listed in the `result` event as `removed_sentences`. An unreadable reply or an exhausted budget removes every uncited sentence (fail closed); if nothing is left, the plain list of verified claims is used. Switch: `features.answer_review` (on; skipped when `reviewers` is off, so the baselines are unchanged).
+
+**Run ownership**
+- Runs record the authenticated caller that started them (`owner`). `get_status`, `get_result`, `get_claims`, `get_trace`, `answer_questions` and the question retry of `run_task` treat another caller's run as unknown, and `list_runs` shows only the caller's runs and runs without an owner. Over stdio nothing changes.
+- Existing databases gain the `owner` column automatically when opened.
+
 **Other**
-- GitHub Actions now runs on pushes to `master` (it was set to `main`, which this repo does not have).
-- 29 new tests (62 total).
+- `answer_questions` returns an error, without resuming anything, when the run is not waiting for answers. Before, it could restart a run left half-finished.
+- GitHub Actions now runs on pushes to `master` (it was set to `main`, which this repo does not have), and uses `actions/checkout@v7` and `actions/setup-python@v7` (Node 24).
+- 36 new tests (69 total).
 
 ## 0.2.0
 

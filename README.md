@@ -25,7 +25,7 @@ Caller ──task──► MCP server ──► Commander ──subtasks──�
    - *Scope:* finds requirements no verified claim covers.
 5. **Revision loop:** rejected work goes back to its author, up to `max_revision_rounds` times. Anything still unresolved after that becomes a listed gap, never a silent guess.
 6. **Ask, don't invent:** if information is missing, the run pauses and asks the caller. A caller's answer becomes a citable document. A skipped question becomes a gap.
-7. **Assembler** writes the final answer from verified claims only, cites `[c3]`-style ids, and appends a "Gaps and open questions" section.
+7. **Assembler** writes the final answer from verified claims only, cites `[c3]`-style ids, and appends a "Gaps and open questions" section. A last review checks the answer's sentences that cite no claim and removes any that add a fact the claims don't state (`features.answer_review`).
 
 ## Install
 
@@ -153,7 +153,7 @@ src/chain_of_command/
   store.py           SQLite run state + event log (audit trail)
   demo.py            offline rule-based model
   eval/              runner (arms, compute matching, simulated caller), metrics, report, tasks
-tests/               62 offline tests
+tests/               69 offline tests
 ```
 
 ## Security notes
@@ -161,6 +161,8 @@ tests/               62 offline tests
 - Documents, web text, other agents' messages and caller answers reach models only inside escaped `<data>` blocks. Every prompt tells the model never to follow instructions found there. A test checks that a document containing `</data>` cannot break out.
 - The message bus tags every message with its sender and type, caps messages per agent, and drops repeated messages (loop guard).
 - Web search is opt-in. Queries are written by the workers from the task and documents, so they leave your machine and go to the search provider. Search results are untrusted: they reach models only inside `<data>` blocks, and a claim built on one must still pass the quote check and the evidence reviewer.
+- When the server authenticates callers (Streamable HTTP with auth), runs and task handles belong to the caller that started them: other callers get "unknown run" from every tool, and `list_runs` shows only their own runs and runs without an owner. Over stdio there is one caller and nothing changes.
+- `answer_questions` only resumes a run that is waiting for answers; it cannot restart a run left half-finished.
 - Question forms tell users never to enter passwords or keys. The spec requires URL-mode elicitation for secrets, and this server never asks for them.
 
 ## Not done yet (next steps)

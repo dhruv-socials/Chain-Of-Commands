@@ -98,3 +98,41 @@ async def test_eval_runs_offline_and_team_beats_unreviewed_single():
     assert by["single"].traps[0]["fabricated"] and by["single"].claim_precision < 1.0
     assert by["self_consistency"].samples >= 1
     assert "| team |" in render(recs)
+
+
+async def test_runs_are_visible_only_to_the_caller_that_started_them(monkeypatch):
+    from mcp.server.auth.provider import AccessToken
+
+    from chain_of_command import tasks as tasks_module
+
+    who = {"token": AccessToken(token="t", client_id="alice", scopes=[])}
+    monkeypatch.setattr(tasks_module, "get_access_token", lambda: who["token"])
+    orch = Orchestrator(DemoLLM(), Settings(), RunStore(":memory:"))
+    shared = orch.create("Started over stdio, so nobody owns it.")
+    async with Client(build_server(orch)) as c:
+        run_id = _json(await c.call_tool("run_task", {"task": TASK, "documents": DOCS}))["run_id"]
+        who["token"] = AccessToken(token="u", client_id="mallory", scopes=[])
+        for tool, args in (("get_status", {}), ("get_result", {}), ("get_claims", {}), ("get_trace", {}),
+                           ("answer_questions", {"answers": {"q1": "$5"}})):
+            out = _json(await c.call_tool(tool, {"run_id": run_id, **args}))
+            assert out == {"error": f"unknown run {run_id}"}, tool  # looks exactly like a missing run
+        assert [r["id"] for r in _json(await c.call_tool("list_runs", {}))["runs"]] == [shared]
+        who["token"] = AccessToken(token="t", client_id="alice", scopes=[])
+        assert {r["id"] for r in _json(await c.call_tool("list_runs", {}))["runs"]} == {run_id, shared}
+        done = _json(await c.call_tool("answer_questions", {"run_id": run_id, "answers": {"q1": "$800"}}))
+        assert done["status"] == "done"
+
+
+async def test_answer_questions_never_restarts_a_run_that_is_not_waiting():
+    llm = DemoLLM()
+    orch = Orchestrator(llm, Settings(), RunStore(":memory:"))
+    async with Client(build_server(orch)) as c:
+        out = _json(await c.call_tool("run_task", {"task": "Summarise.", "documents": DOCS[:1]}))
+        assert out["status"] == "done"
+        calls = len(llm.calls)
+        again = _json(await c.call_tool("answer_questions", {"run_id": out["run_id"], "answers": {"q1": "x"}}))
+        assert again["error"] == "This run is not waiting for answers" and again["status"] == "done"
+        stuck = orch.create("A run left half-finished, e.g. by a crash.")
+        again = _json(await c.call_tool("answer_questions", {"run_id": stuck, "answers": {}}))
+        assert again["error"] == "This run is not waiting for answers" and again["status"] == "planning"
+        assert len(llm.calls) == calls

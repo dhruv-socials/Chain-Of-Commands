@@ -1,3 +1,5 @@
+import re
+
 import pytest
 
 from chain_of_command.bus import MessageBus
@@ -72,3 +74,73 @@ def test_ledger_withdraw_keeps_supported_claims():
     b = led.add(Claim(id=led.new_id(), text="b", author="s1", subtask_id="s1", status=ClaimStatus.REJECTED))
     assert led.withdraw_author("s1") == [b.id]
     assert led.get(a.id).status == ClaimStatus.SUPPORTED
+
+
+# ---------------------------------------------------------------- answer review
+
+def _answer_llm(reply):
+    return ScriptedLLM({"answer_reviewer": reply})
+
+
+async def test_answer_review_removes_uncited_sentences_that_add_facts():
+    from chain_of_command.agents.reviewers import answer_review
+    from chain_of_command.config import Settings
+
+    def reply(system, user):
+        flagged = {sid for sid, body in re.findall(r'<data kind="sentence" id="(u\d+)">\n(.*?)\n</data>', user, re.S)
+                   if re.search(r"\d", body)}
+        ids = re.findall(r'<data kind="sentence" id="(u\d+)">', user)
+        return {"sentences": [{"id": i, "adds_fact": i in flagged} for i in ids]}
+
+    llm = _answer_llm(reply)
+    body = ("## Comparison\n\nHere is the comparison.\n\n- Northwind costs $40. [c1]\n"
+            "- BluePeak costs $35 [c2]. Both include a 99.9% uptime SLA.\n- Both offer 24/7 support.")
+    claims = [Claim(id="c1", text="Northwind costs $40", author="s1", subtask_id="s1"),
+              Claim(id="c2", text="BluePeak costs $35", author="s1", subtask_id="s1")]
+    out, removed = await answer_review(body, claims, Meter(llm, 10_000, 60), Settings())
+    assert removed == ["Both include a 99.9% uptime SLA.", "Both offer 24/7 support."]
+    assert out == "## Comparison\n\nHere is the comparison.\n\n- Northwind costs $40. [c1]\n- BluePeak costs $35 [c2]."
+    assert [r for r, _ in llm.calls] == ["answer_reviewer"]
+
+
+async def test_unreadable_answer_review_keeps_only_cited_sentences():
+    from chain_of_command.agents.reviewers import answer_review
+    from chain_of_command.config import Settings
+
+    claims = [Claim(id="c1", text="Northwind costs $40", author="s1", subtask_id="s1")]
+    out, removed = await answer_review("Intro.\n- Northwind costs $40 [c1].", claims,
+                                       Meter(_answer_llm(lambda s, u: "no json"), 10_000, 60), Settings())
+    assert out == "- Northwind costs $40 [c1]." and removed == ["Intro."]
+
+
+async def test_answer_review_is_skipped_when_reviewers_are_off_or_everything_is_cited():
+    from chain_of_command.agents.reviewers import answer_review
+    from chain_of_command.config import Settings
+
+    llm = _answer_llm(lambda s, u: {"sentences": []})
+    off = Settings()
+    off.features.reviewers = False
+    assert await answer_review("Uptime is 99.9%.", [], Meter(llm, 10_000, 60), off) == ("Uptime is 99.9%.", [])
+    assert await answer_review("# Title\n- A [c1].", [], Meter(llm, 10_000, 60), Settings()) == ("# Title\n- A [c1].", [])
+    assert llm.calls == []
+
+
+# ---------------------------------------------------------------- storage
+
+def test_a_database_from_an_older_version_gains_the_owner_column(tmp_path):
+    import sqlite3
+
+    from chain_of_command.store import RunStore
+
+    path = str(tmp_path / "old.db")
+    db = sqlite3.connect(path)
+    db.execute("CREATE TABLE runs (id TEXT PRIMARY KEY, task TEXT NOT NULL, phase TEXT NOT NULL, state TEXT NOT NULL, "
+               "created REAL NOT NULL, updated REAL NOT NULL)")
+    db.execute("INSERT INTO runs VALUES ('run_old', 't', 'done', '{\"run_id\": \"run_old\", \"task\": \"t\"}', 1, 1)")
+    db.commit()
+    db.close()
+    store = RunStore(path)
+    assert store.load("run_old")["task"] == "t"
+    store.save("run_new", "t2", "planning", {}, owner="alice")
+    assert [r["id"] for r in store.list_runs(owner="bob", everyone=False)] == ["run_old"]
+    assert {r["id"] for r in store.list_runs(owner="alice", everyone=False)} == {"run_old", "run_new"}

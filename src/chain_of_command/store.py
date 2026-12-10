@@ -17,7 +17,8 @@ CREATE TABLE IF NOT EXISTS runs (
     phase TEXT NOT NULL,
     state TEXT NOT NULL,
     created REAL NOT NULL,
-    updated REAL NOT NULL
+    updated REAL NOT NULL,
+    owner TEXT
 );
 CREATE TABLE IF NOT EXISTS events (
     run_id TEXT NOT NULL,
@@ -51,21 +52,30 @@ class RunStore:
         if path != ":memory:":
             self._db.execute("PRAGMA journal_mode=WAL")
         self._db.executescript(SCHEMA)
+        self._migrate()
+
+    def _migrate(self) -> None:
+        """Bring a database made by an older version up to date (columns are only ever added)."""
+        with self._lock, self._db:
+            cols = {row[1] for row in self._db.execute("PRAGMA table_info(runs)")}
+            if "owner" not in cols:
+                self._db.execute("ALTER TABLE runs ADD COLUMN owner TEXT")
 
     @staticmethod
     def new_run_id() -> str:
         return "run_" + uuid.uuid4().hex[:12]
 
-    def save(self, run_id: str, task: str, phase: str, state: dict[str, Any]) -> None:
-        """Insert or update a run. A cancelled run is final: later saves (e.g. from a worker round that was
-        still in flight on another server instance) leave it untouched."""
+    def save(self, run_id: str, task: str, phase: str, state: dict[str, Any], owner: str | None = None) -> None:
+        """Insert or update a run. The owner is set when the run is created and never changes. A cancelled run
+        is final: later saves (e.g. from a worker round that was still in flight on another server instance)
+        leave it untouched."""
         now = time.time()
         with self._lock, self._db:
             self._db.execute(
-                "INSERT INTO runs(id, task, phase, state, created, updated) VALUES (?,?,?,?,?,?) "
+                "INSERT INTO runs(id, task, phase, state, created, updated, owner) VALUES (?,?,?,?,?,?,?) "
                 "ON CONFLICT(id) DO UPDATE SET phase=excluded.phase, state=excluded.state, updated=excluded.updated "
                 "WHERE runs.phase != 'cancelled'",
-                (run_id, task, phase, json.dumps(state), now, now),
+                (run_id, task, phase, json.dumps(state), now, now, owner),
             )
 
     def load(self, run_id: str) -> dict[str, Any] | None:
@@ -78,10 +88,13 @@ class RunStore:
             row = self._db.execute("SELECT phase FROM runs WHERE id=?", (run_id,)).fetchone()
         return row[0] if row else None
 
-    def list_runs(self, limit: int = 20) -> list[dict[str, Any]]:
+    def list_runs(self, limit: int = 20, owner: str | None = None, everyone: bool = True) -> list[dict[str, Any]]:
+        """Most recent runs. With everyone=False, only runs without an owner and runs of `owner`."""
+        where = "" if everyone else "WHERE owner IS NULL OR owner = ? "
+        args: tuple = (limit,) if everyone else (owner, limit)
         with self._lock:
             rows = self._db.execute(
-                "SELECT id, task, phase, created, updated FROM runs ORDER BY updated DESC LIMIT ?", (limit,)
+                f"SELECT id, task, phase, created, updated FROM runs {where}ORDER BY updated DESC LIMIT ?", args
             ).fetchall()
         return [dict(zip(["id", "task", "phase", "created", "updated"], r)) for r in rows]
 

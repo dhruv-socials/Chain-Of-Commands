@@ -46,6 +46,7 @@ features:                     # switches used by the evaluation ablations
   reviewers: true
   consistency_review: true
   scope_review: true
+  answer_review: true         # remove uncited sentences of the final answer that add facts
   messaging: true
   dynamic_roles: true
   allow_solo: true

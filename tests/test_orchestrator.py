@@ -112,3 +112,17 @@ async def test_state_survives_a_new_orchestrator(vendor_docs, tmp_path):
     fresh = Orchestrator(DemoLLM(), Settings(), RunStore(db))  # e.g. a different server instance
     st2 = await fresh.advance(st.run_id, answers={st.pending_question_ids[0]: "$2,000"})
     assert st2.phase == RunPhase.DONE and "$2,000" in st2.result.answer
+
+
+async def test_uncited_fact_in_the_final_answer_is_removed_and_logged(vendor_docs):
+    class SloppyAssembler(DemoLLM):
+        def _assembler(self, user):  # adds a fact no claim supports, without a citation
+            return super()._assembler(user) + "\n\nBoth vendors guarantee 99.9% uptime."
+
+    orch = Orchestrator(SloppyAssembler(), Settings(), RunStore(":memory:"))
+    st = await orch.run("Compare these two vendors.", vendor_docs)
+    assert st.phase == RunPhase.DONE
+    assert "99.9%" not in st.result.answer
+    assert "Here is what the sources establish:" in st.result.answer  # uncited filler without facts stays
+    result = orch.store.events(st.run_id, kinds=["result"])[0]
+    assert result["removed_sentences"] == ["Both vendors guarantee 99.9% uptime."]

@@ -78,7 +78,7 @@ def _iso(ts: float) -> str:
     return datetime.fromtimestamp(ts, timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
-def _principal() -> str | None:
+def principal() -> str | None:
     """Who is asking, when the transport authenticates callers (None on stdio and unauthenticated HTTP)."""
     token = get_access_token()
     return json.dumps(principal_components(token)) if token is not None else None
@@ -151,7 +151,7 @@ class RunTasks(Extension):
         for expired_id, expired_run in self.store.expired_tasks(now):
             self._expire(expired_id, expired_run)
         task_id = "task_" + secrets.token_urlsafe(24)  # 192 random bits: the id is a bearer handle
-        self.store.create_task(task_id, run_id, owner=_principal(), ttl_ms=self.config.ttl_ms,
+        self.store.create_task(task_id, run_id, owner=principal(), ttl_ms=self.config.ttl_ms,
                                status_message="Queued", now=now)
         self.store.log(run_id, "task_created", task_id=task_id)
         self._spawn(ctx, task_id, run_id)
@@ -202,7 +202,7 @@ class RunTasks(Extension):
     def _load(self, ctx: ServerRequestContext[Any, Any], task_id: str) -> dict[str, Any]:
         require_client_extension(ctx, TASKS_EXTENSION)  # -32021 for clients that did not declare it
         row = self.store.get_task(task_id)
-        if row is None or (row["owner"] is not None and row["owner"] != _principal()):
+        if row is None or (row["owner"] is not None and row["owner"] != principal()):
             raise _not_found()  # someone else's task looks exactly like a missing one
         if row["ttl_ms"] is not None and time.time() > row["created"] + row["ttl_ms"] / 1000:
             self._expire(task_id, row["run_id"])

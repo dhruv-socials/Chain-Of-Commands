@@ -29,7 +29,7 @@ from .llm import LLMClient, LiteLLMClient
 from .models import ClaimStatus, Document, RunPhase
 from .orchestrator import Orchestrator, RunState
 from .search import make_search
-from .tasks import LIFESPAN_KEY, RunTasks
+from .tasks import LIFESPAN_KEY, RunTasks, principal
 from .store import RunStore
 
 INSTRUCTIONS = """Chain of Command runs a reviewed team of AI agents on a task and returns an answer in which every
@@ -149,7 +149,14 @@ def build_server(orchestrator: Orchestrator) -> MCPServer:
             args = RunTaskArgs.model_validate(arguments)
         except ValidationError:
             return None
-        return orch.create(args.task, _to_documents(args.documents))
+        return orch.create(args.task, _to_documents(args.documents), owner=principal())
+
+    def visible(run_id: str) -> RunState | None:
+        """The run, unless it belongs to another authenticated caller (then it looks exactly like a missing run)."""
+        st = orch.state(run_id)
+        if st is None or (st.owner is not None and st.owner != principal()):
+            return None
+        return st
 
     tasks = None
     if orch.settings.tasks.enabled:
@@ -183,10 +190,12 @@ def build_server(orchestrator: Orchestrator) -> MCPServer:
         """
         if ctx.request_state:  # retry of an earlier call that asked questions
             run_id = ctx.request_state
+            if visible(run_id) is None:
+                return {"error": f"unknown run {run_id}"}
             answers = _answers_from_responses(dict(ctx.input_responses or {}))
             st = await orch.advance(run_id, answers=answers, progress=await _progress(ctx))
         else:
-            st = await orch.run(task, _to_documents(documents), progress=await _progress(ctx))
+            st = await orch.run(task, _to_documents(documents), progress=await _progress(ctx), owner=principal())
         if st.phase == RunPhase.NEEDS_INPUT and _elicitation_supported(ctx):
             return _questions_as_input_required(st)
         return _summary(st)
@@ -194,13 +203,18 @@ def build_server(orchestrator: Orchestrator) -> MCPServer:
     @mcp.tool()
     async def answer_questions(run_id: str, answers: dict[str, str], ctx: Context) -> dict:
         """Answer the questions a run asked (for clients that cannot show forms). Empty answer = declined."""
+        st = visible(run_id)
+        if st is None:
+            return {"error": f"unknown run {run_id}"}
+        if st.phase != RunPhase.NEEDS_INPUT:  # never let answers restart a run that is not waiting for them
+            return {**_summary(st), "error": "This run is not waiting for answers"}
         st = await orch.advance(run_id, answers={k: (v or None) for k, v in answers.items()}, progress=await _progress(ctx))
         return _summary(st)
 
     @mcp.tool()
     async def get_status(run_id: str) -> dict:
         """Current phase of a run, with any questions waiting for an answer."""
-        st = orch.state(run_id)
+        st = visible(run_id)
         if st is None:
             return {"error": f"unknown run {run_id}"}
         out = _summary(st)
@@ -211,7 +225,7 @@ def build_server(orchestrator: Orchestrator) -> MCPServer:
     @mcp.tool()
     async def get_result(run_id: str) -> dict:
         """Final answer plus every gap (unverified claims, disputes, unanswered questions, uncovered requirements)."""
-        st = orch.state(run_id)
+        st = visible(run_id)
         if st is None:
             return {"error": f"unknown run {run_id}"}
         if not st.result:
@@ -228,7 +242,7 @@ def build_server(orchestrator: Orchestrator) -> MCPServer:
     async def get_claims(run_id: str, status: str | None = None) -> dict:
         """Every claim in the ledger with its quoted evidence and review notes. Filter by status:
         supported, rejected, unverified, disputed, withdrawn."""
-        st = orch.state(run_id)
+        st = visible(run_id)
         if st is None:
             return {"error": f"unknown run {run_id}"}
         claims = st.claims
@@ -250,15 +264,15 @@ def build_server(orchestrator: Orchestrator) -> MCPServer:
     async def get_trace(run_id: str, kinds: list[str] | None = None, limit: int = 200) -> dict:
         """The audit trail: plan, worker outputs, verdicts, messages, questions, answers, result.
         Optional `kinds` filter, e.g. ["verdict", "message"]."""
-        if orch.state(run_id) is None:
+        if visible(run_id) is None:
             return {"error": f"unknown run {run_id}"}
         events = orch.store.events(run_id, kinds=kinds, limit=max(1, min(limit, 2000)))
         return {"run_id": run_id, "events": events}
 
     @mcp.tool()
     async def list_runs(limit: int = 20) -> dict:
-        """Most recent runs."""
-        return {"runs": orch.store.list_runs(max(1, min(limit, 200)))}
+        """Most recent runs (only your own when the server authenticates callers)."""
+        return {"runs": orch.store.list_runs(max(1, min(limit, 200)), owner=principal(), everyone=False)}
 
     return mcp
 

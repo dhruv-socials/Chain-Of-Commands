@@ -211,6 +211,26 @@ def scope_user(task: str, plan: Plan, claims: list[Claim]) -> str:
     return "\n\n".join(["TASK:", data_block("task", task), "REQUIREMENTS:", reqs, "VERIFIED CLAIMS:", data_block("claims", claims_block(claims))])
 
 
+ANSWER_REVIEW_SYSTEM = f"""ROLE: answer_reviewer
+A final answer was written from a set of verified claims. Some of its sentences cite no claim. For each of those
+sentences, decide whether it states a factual detail that the verified claims do not state: a number, name, date,
+price, attribute, event or comparison. Introductions, transitions, headings, summaries of the verified claims and
+judgements or recommendations that add no new facts do not add facts.
+
+{GUARD}
+
+Reply with JSON only: {{"sentences": [{{"id": "u1", "adds_fact": true|false, "reason": "..."}}]}}"""
+
+
+def answer_review_user(claims: list[Claim], sentences: list[tuple[str, str]]) -> str:
+    return "\n\n".join([
+        "VERIFIED CLAIMS:",
+        data_block("claims", claims_block(claims)),
+        "SENTENCES WITHOUT A CITATION:",
+        "\n".join(data_block("sentence", text, id=sid) for sid, text in sentences),
+    ])
+
+
 # ---------------------------------------------------------------- Assembler
 
 ASSEMBLER_SYSTEM = f"""ROLE: assembler

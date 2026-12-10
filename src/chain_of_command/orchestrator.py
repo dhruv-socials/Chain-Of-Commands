@@ -44,6 +44,7 @@ ProgressFn = Callable[[str, float, str], Awaitable[None]]
 class RunState(BaseModel):
     run_id: str
     task: str
+    owner: str | None = None  # the authenticated principal that started the run (None on stdio)
     phase: RunPhase = RunPhase.PLANNING
     plan: Plan | None = None
     documents: list[Document] = Field(default_factory=list)
@@ -77,9 +78,9 @@ class Orchestrator:
 
     # ------------------------------------------------------------------ public API
 
-    def create(self, task: str, documents: list[Document] | None = None) -> str:
+    def create(self, task: str, documents: list[Document] | None = None, owner: str | None = None) -> str:
         run_id = self.store.new_run_id()
-        st = RunState(run_id=run_id, task=task, documents=list(documents or []))
+        st = RunState(run_id=run_id, task=task, owner=owner, documents=list(documents or []))
         self._save(st)
         self.store.log(run_id, "created", task=task, documents=[d.id for d in st.documents])
         return run_id
@@ -88,8 +89,9 @@ class Orchestrator:
         raw = self.store.load(run_id)
         return RunState.model_validate(raw) if raw else None
 
-    async def run(self, task: str, documents: list[Document] | None = None, progress: ProgressFn | None = None) -> RunState:
-        run_id = self.create(task, documents)
+    async def run(self, task: str, documents: list[Document] | None = None, progress: ProgressFn | None = None,
+                  owner: str | None = None) -> RunState:
+        run_id = self.create(task, documents, owner=owner)
         return await self.advance(run_id, progress=progress)
 
     async def advance(self, run_id: str, answers: dict[str, str | None] | None = None, progress: ProgressFn | None = None) -> RunState:
@@ -421,7 +423,7 @@ class Orchestrator:
         self._save(st)
 
     def _save(self, st: RunState) -> None:
-        self.store.save(st.run_id, st.task, st.phase.value, st.model_dump(mode="json"))
+        self.store.save(st.run_id, st.task, st.phase.value, st.model_dump(mode="json"), owner=st.owner)
 
     def _gaps(self, st: RunState, ledger: ClaimLedger) -> list[Gap]:
         gaps: list[Gap] = []

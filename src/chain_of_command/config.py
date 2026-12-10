@@ -49,6 +49,7 @@ class FeatureFlags(BaseModel):
     reviewers: bool = True
     consistency_review: bool = True
     scope_review: bool = True
+    answer_review: bool = True  # check sentences of the final answer that cite no claim
     messaging: bool = True
     dynamic_roles: bool = True  # False = fixed role set (ablation T-dyn)
     allow_solo: bool = True  # Commander may choose a single worker
