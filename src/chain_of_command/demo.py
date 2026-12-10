@@ -161,9 +161,14 @@ class DemoLLM:
         return "\n".join(lines)
 
     def _answer_reviewer(self, user: str) -> dict:
-        # crude stand-in: an uncited sentence with a number in it states a fact
-        return {"sentences": [{"id": b["id"], "adds_fact": bool(re.search(r"\d", b["body"])), "reason": "demo rule"}
-                              for b in _blocks(user, "sentence")]}
+        # crude stand-in: a number the cited claims do not contain is a new fact (any number, without citations)
+        claims = dict(re.findall(r"- \[(c\d+)\] \([^)]*\) (.+)", _blocks(user, "claims")[0]["body"]))
+        out = []
+        for b in _blocks(user, "sentence"):
+            cited = " ".join(claims.get(c, "") for c in b.get("cites", "").split(",") if c)
+            numbers = re.findall(r"\d[\d.,]*\d|\d", re.sub(r"\[c\d+\]", "", b["body"]))
+            out.append({"id": b["id"], "adds_fact": any(n not in cited for n in numbers), "reason": "demo rule"})
+        return {"sentences": out}
 
     def _judge(self, user: str) -> dict:
         items = [json.loads(b["body"]) for b in _blocks(user, "claim_check")]

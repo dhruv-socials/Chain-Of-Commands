@@ -37,6 +37,7 @@ def _llm(**overrides) -> ScriptedLLM:
         "consistency_reviewer": lambda s, u: {"contradictions": []},
         "scope_reviewer": lambda s, u: {"coverage": [{"requirement_id": r, "covered": True} for r in ("r1", "r2")]},
         "assembler": lambda s, u: "Summary [c1].",
+        "answer_reviewer": lambda s, u: {"sentences": []},
     }
     handlers.update(overrides)
     return ScriptedLLM(handlers)

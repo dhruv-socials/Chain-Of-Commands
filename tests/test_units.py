@@ -78,51 +78,61 @@ def test_ledger_withdraw_keeps_supported_claims():
 
 # ---------------------------------------------------------------- answer review
 
+_SENTENCE = re.compile(r'<data kind="sentence" id="(u\d+)" cites="([^"]*)">\n(.*?)\n</data>', re.S)
+CLAIMS = [Claim(id="c1", text="Northwind costs $40 per user", author="s1", subtask_id="s1"),
+          Claim(id="c2", text="BluePeak costs $35 per user", author="s1", subtask_id="s1")]
+
+
 def _answer_llm(reply):
     return ScriptedLLM({"answer_reviewer": reply})
 
 
-async def test_answer_review_removes_uncited_sentences_that_add_facts():
+def _numbers_rule(system, user):
+    """A sentence adds a fact when it has a number its cited claims (or, uncited, no claim) contain."""
+    claims = dict(re.findall(r"- \[(c\d+)\] \([^)]*\) (.+)", user))
+    out = []
+    for sid, cites, body in _SENTENCE.findall(user):
+        allowed = " ".join(claims[c] for c in cites.split(",") if c) if cites else ""
+        nums = re.findall(r"\d[\d.,]*\d|\d", re.sub(r"\[c\d+\]", "", body))
+        out.append({"id": sid, "adds_fact": any(n not in allowed for n in nums)})
+    return {"sentences": out}
+
+
+async def _review(body, reply=_numbers_rule, settings=None):
     from chain_of_command.agents.reviewers import answer_review
     from chain_of_command.config import Settings
 
-    def reply(system, user):
-        flagged = {sid for sid, body in re.findall(r'<data kind="sentence" id="(u\d+)">\n(.*?)\n</data>', user, re.S)
-                   if re.search(r"\d", body)}
-        ids = re.findall(r'<data kind="sentence" id="(u\d+)">', user)
-        return {"sentences": [{"id": i, "adds_fact": i in flagged} for i in ids]}
-
     llm = _answer_llm(reply)
+    out = await answer_review(body, CLAIMS, Meter(llm, 10_000, 60), settings or Settings())
+    return (*out, llm)
+
+
+async def test_answer_review_removes_uncited_facts_and_rewrites_overstated_citations():
     body = ("## Comparison\n\nHere is the comparison.\n\n- Northwind costs $40. [c1]\n"
-            "- BluePeak costs $35 [c2]. Both include a 99.9% uptime SLA.\n- Both offer 24/7 support.")
-    claims = [Claim(id="c1", text="Northwind costs $40", author="s1", subtask_id="s1"),
-              Claim(id="c2", text="BluePeak costs $35", author="s1", subtask_id="s1")]
-    out, removed = await answer_review(body, claims, Meter(llm, 10_000, 60), Settings())
-    assert removed == ["Both include a 99.9% uptime SLA.", "Both offer 24/7 support."]
-    assert out == "## Comparison\n\nHere is the comparison.\n\n- Northwind costs $40. [c1]\n- BluePeak costs $35 [c2]."
+            "- BluePeak costs $35 [c2]. Both include a 99.9% uptime SLA.\n"
+            "- BluePeak costs $35 for 500 users [c2].")
+    out, removed, rewritten, llm = await _review(body)
+    assert removed == ["Both include a 99.9% uptime SLA."]
+    assert rewritten == [{"sentence": "BluePeak costs $35 for 500 users [c2].", "claims": ["c2"]}]
+    assert out == ("## Comparison\n\nHere is the comparison.\n\n- Northwind costs $40. [c1]\n"
+                   "- BluePeak costs $35 [c2].\n- BluePeak costs $35 per user [c2].")
     assert [r for r, _ in llm.calls] == ["answer_reviewer"]
 
 
-async def test_unreadable_answer_review_keeps_only_cited_sentences():
-    from chain_of_command.agents.reviewers import answer_review
+async def test_unreadable_answer_review_keeps_cited_sentences_and_drops_the_rest():
+    out, removed, rewritten, _ = await _review("Intro.\n- Northwind costs $40 for everyone [c1].", reply=lambda s, u: "no json")
+    assert out == "- Northwind costs $40 for everyone [c1]." and removed == ["Intro."] and rewritten == []
+
+
+async def test_answer_review_is_skipped_when_reviewers_are_off():
     from chain_of_command.config import Settings
 
-    claims = [Claim(id="c1", text="Northwind costs $40", author="s1", subtask_id="s1")]
-    out, removed = await answer_review("Intro.\n- Northwind costs $40 [c1].", claims,
-                                       Meter(_answer_llm(lambda s, u: "no json"), 10_000, 60), Settings())
-    assert out == "- Northwind costs $40 [c1]." and removed == ["Intro."]
-
-
-async def test_answer_review_is_skipped_when_reviewers_are_off_or_everything_is_cited():
-    from chain_of_command.agents.reviewers import answer_review
-    from chain_of_command.config import Settings
-
-    llm = _answer_llm(lambda s, u: {"sentences": []})
     off = Settings()
     off.features.reviewers = False
-    assert await answer_review("Uptime is 99.9%.", [], Meter(llm, 10_000, 60), off) == ("Uptime is 99.9%.", [])
-    assert await answer_review("# Title\n- A [c1].", [], Meter(llm, 10_000, 60), Settings()) == ("# Title\n- A [c1].", [])
-    assert llm.calls == []
+    out, removed, rewritten, llm = await _review("Uptime is 99.9%.", settings=off)
+    assert (out, removed, rewritten, llm.calls) == ("Uptime is 99.9%.", [], [], [])
+    out, removed, rewritten, llm = await _review("# Title\n[c1]")  # nothing but a heading and a bare citation
+    assert (out, llm.calls) == ("# Title\n[c1]", [])
 
 
 # ---------------------------------------------------------------- storage

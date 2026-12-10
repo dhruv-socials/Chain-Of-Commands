@@ -69,7 +69,7 @@ def sources_section(claims: list[Claim], documents: list[Document]) -> str:
 async def assemble(task: str, claims: list[Claim], gaps: list[Gap], questions: list[Question], meter: Meter,
                    settings: Settings, documents: list[Document] | None = None) -> tuple[str, dict]:
     """Return (markdown answer, stats)."""
-    stats: dict = {"removed_citations": 0, "used_fallback": False, "removed_sentences": []}
+    stats: dict = {"removed_citations": 0, "used_fallback": False, "removed_sentences": [], "rewritten_sentences": []}
     if not claims:
         body = fallback_answer(claims)
         stats["used_fallback"] = True
@@ -86,7 +86,7 @@ async def assemble(task: str, claims: list[Claim], gaps: list[Gap], questions: l
             body = fallback_answer(claims)
             stats["used_fallback"] = True
     if not stats["used_fallback"]:  # the fallback cites every line by construction
-        body, stats["removed_sentences"] = await answer_review(body, claims, meter, settings)
+        body, stats["removed_sentences"], stats["rewritten_sentences"] = await answer_review(body, claims, meter, settings)
         if not body:
             body = fallback_answer(claims)
             stats["used_fallback"] = True

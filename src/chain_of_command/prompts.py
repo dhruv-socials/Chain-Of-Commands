@@ -212,22 +212,25 @@ def scope_user(task: str, plan: Plan, claims: list[Claim]) -> str:
 
 
 ANSWER_REVIEW_SYSTEM = f"""ROLE: answer_reviewer
-A final answer was written from a set of verified claims. Some of its sentences cite no claim. For each of those
-sentences, decide whether it states a factual detail that the verified claims do not state: a number, name, date,
-price, attribute, event or comparison. Introductions, transitions, headings, summaries of the verified claims and
-judgements or recommendations that add no new facts do not add facts.
+A final answer was written from a set of verified claims. Check each of its sentences for a factual detail (a number,
+name, date, price, attribute, event or comparison) that the claims do not state:
+- a sentence with "cites" must be fully supported by the claims it cites; anything more, such as "the cheapest",
+  "always" or a figure from elsewhere, adds a fact;
+- a sentence without "cites" must not state any detail that no verified claim states.
+Introductions, transitions, summaries of the claims, and judgements or recommendations that add no new facts do not
+add facts.
 
 {GUARD}
 
 Reply with JSON only: {{"sentences": [{{"id": "u1", "adds_fact": true|false, "reason": "..."}}]}}"""
 
 
-def answer_review_user(claims: list[Claim], sentences: list[tuple[str, str]]) -> str:
+def answer_review_user(claims: list[Claim], sentences: list[tuple[str, str, list[str]]]) -> str:
     return "\n\n".join([
         "VERIFIED CLAIMS:",
         data_block("claims", claims_block(claims)),
-        "SENTENCES WITHOUT A CITATION:",
-        "\n".join(data_block("sentence", text, id=sid) for sid, text in sentences),
+        "SENTENCES OF THE ANSWER:",
+        "\n".join(data_block("sentence", text, id=sid, cites=",".join(cites)) for sid, text, cites in sentences),
     ])
 
 

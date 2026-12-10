@@ -3,7 +3,8 @@
 - Evidence reviewer: a deterministic quote check first, then a model checks the quote really supports the claim.
 - Consistency reviewer: finds pairs of supported claims that contradict each other.
 - Scope reviewer: checks every requirement is covered.
-- Answer reviewer: checks the final answer's sentences that cite no claim, and removes those that add facts.
+- Answer reviewer: checks every sentence of the final answer against the verified claims it cites (or all claims,
+  for a sentence without a citation); removes or rewrites sentences that add facts.
 """
 
 from __future__ import annotations
@@ -169,6 +170,7 @@ async def scope_review(task: str, plan: Plan, ledger: ClaimLedger, meter: Meter,
 # ---------------------------------------------------------------- answer review
 
 _CITED = re.compile(r"\[c\d+\]")
+_CITE_ID = re.compile(r"\[(c\d+)\]")
 _WORD = re.compile(r"\w")
 # A sentence runs to . ! or ? followed by space or the end, and keeps citations written after the full stop
 # ("Costs $40. [c1]"). "$1.5" does not end a sentence because no space follows the point.
@@ -190,46 +192,75 @@ def _answer_lines(body: str) -> list[str | tuple[str, list[str]]]:
     return out
 
 
-async def answer_review(body: str, claims: list[Claim], meter: Meter, settings: Settings) -> tuple[str, list[str]]:
-    """Check the answer's sentences that cite no claim; remove those that add a fact the claims do not state.
-    Returns (answer, removed sentences). Fails closed: an unreadable reply, a sentence without a verdict or an
-    exhausted budget removes the sentence. Sentences with a citation are left alone (citations were checked)."""
+async def answer_review(body: str, claims: list[Claim], meter: Meter,
+                        settings: Settings) -> tuple[str, list[str], list[dict]]:
+    """Check every sentence of the final answer against the verified claims. Returns (answer, removed sentences,
+    rewritten sentences).
+
+    - A sentence without a citation is kept only when the reviewer says it adds no fact; otherwise it is removed.
+    - A sentence with citations that says more than the claims it cites is rewritten as those claims' own text.
+    - Unreadable reply or no budget left: uncited sentences are removed and cited ones kept (their citations were
+      already checked to point at verified claims).
+    """
     if not settings.features.reviewers or not settings.features.answer_review:
-        return body, []
+        return body, [], []
+    known = {c.id: c for c in claims}
     lines = _answer_lines(body)
-    items: list[tuple[str, str]] = []
-    where: dict[tuple[int, int], str] = {}
+    items: list[tuple[str, str, list[str]]] = []
+    where: dict[tuple[int, int], int] = {}
     for i, line in enumerate(lines):
         if isinstance(line, tuple):
             for j, sentence in enumerate(line[1]):
-                if not _CITED.search(sentence) and _WORD.search(sentence):
-                    sid = f"u{len(items) + 1}"
-                    items.append((sid, sentence.strip()))
-                    where[(i, j)] = sid
+                if _WORD.search(_CITED.sub("", sentence)):  # a bare "[c1]" has nothing to check
+                    cites = [c for c in dict.fromkeys(_CITE_ID.findall(sentence)) if c in known]
+                    where[(i, j)] = len(items)
+                    items.append((f"u{len(items) + 1}", sentence.strip(), cites))
     if not items:
-        return body, []
+        return body, [], []
     try:
         raw = await meter.json(role="answer_reviewer", model=settings.models.reviewer, system=ANSWER_REVIEW_SYSTEM,
                                user=answer_review_user(claims, items), temperature=settings.models.sampling(0.0),
                                final=True)
-    except (ValueError, BudgetExceeded):  # unreadable reply or no budget left: keep only cited sentences
+    except (ValueError, BudgetExceeded):
         raw = None
-    keep = {
-        str(v["id"]) for v in (raw.get("sentences", []) if isinstance(raw, dict) else [])
-        if isinstance(v, dict) and "id" in v and v.get("adds_fact") in (False, "false")
+    verdicts = {
+        str(v["id"]): v.get("adds_fact") for v in (raw.get("sentences", []) if isinstance(raw, dict) else [])
+        if isinstance(v, dict) and "id" in v
     }
-    removed = [text for sid, text in items if sid not in keep]
-    if not removed:
-        return body, []
+    removed: list[str] = []
+    rewritten: list[dict] = []
+    replacement: dict[int, str | None] = {}  # item index -> new text (None = drop); absent = keep
+    for n, (sid, text, cites) in enumerate(items):
+        verdict = verdicts.get(sid)
+        if not cites:
+            if verdict not in (False, "false"):  # fail closed for sentences no claim vouches for
+                replacement[n] = None
+                removed.append(text)
+        elif verdict in (True, "true"):
+            replacement[n] = " ".join(_claim_sentence(known[c]) for c in cites)
+            rewritten.append({"sentence": text, "claims": cites})
+    if not replacement:
+        return body, [], []
     out: list[str] = []
     for i, line in enumerate(lines):
         if isinstance(line, str):
             out.append(line)
             continue
         prefix, sentences = line
-        kept = [s for j, s in enumerate(sentences) if where.get((i, j)) is None or where[(i, j)] in keep]
+        kept = []
+        for j, s in enumerate(sentences):
+            n = where.get((i, j))
+            new = s.strip() if n is None or n not in replacement else replacement[n]
+            if new:
+                kept.append(new)
         if kept:
-            out.append(prefix + " ".join(s.strip() for s in kept))
+            out.append(prefix + " ".join(kept))
     text = "\n".join(out).strip()
     has_content = any(isinstance(line, tuple) and line[1] for line in _answer_lines(text))
-    return (text if has_content else ""), removed
+    return (text if has_content else ""), removed, rewritten
+
+
+def _claim_sentence(c: Claim) -> str:
+    """A verified claim written as a cited sentence, as the fallback answer does."""
+    tag = " (opinion)" if c.type == ClaimType.OPINION else ""
+    return f"{c.text.strip().rstrip('.')}{tag} [{c.id}]."
