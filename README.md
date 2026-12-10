@@ -25,7 +25,7 @@ Caller ──task──► MCP server ──► Commander ──subtasks──�
    - *Scope:* finds requirements no verified claim covers.
 5. **Revision loop:** rejected work goes back to its author, up to `max_revision_rounds` times. Anything still unresolved after that becomes a listed gap, never a silent guess.
 6. **Ask, don't invent:** if information is missing, the run pauses and asks the caller. A caller's answer becomes a citable document. A skipped question becomes a gap.
-7. **Assembler** writes the final answer from verified claims only, cites `[c3]`-style ids, and appends a "Gaps and open questions" section. A last review checks the answer's sentences that cite no claim and removes any that add a fact the claims don't state (`features.answer_review`).
+7. **Assembler** writes the final answer from verified claims only, cites `[c3]`-style ids, and appends a "Gaps and open questions" section. A last review checks every sentence of the answer against the verified claims (`features.answer_review`): a sentence without a citation that adds a fact is removed, and a cited sentence that says more than its claims is rewritten as their own text.
 
 ## Install
 
@@ -77,7 +77,7 @@ A run can take minutes. Clients that support the MCP tasks extension (`io.modelc
 Clients that don't declare the extension get the synchronous behaviour above, unchanged.
 
 - **Status comes from the stored run.** Every instance sharing the database reports the same status, and a task waiting for answers survives a server restart.
-- **A run that fails is still `completed`.** For example, every worker crashed on a bad API key. Its `result` reports the failure, as it would without tasks. `failed` is used only when the server stopped while the task was running: the run is marked interrupted and the task reports a JSON-RPC internal error. If the process is killed outright, a task that was mid-run stays `working` until its TTL runs out.
+- **A run that fails is still `completed`.** For example, every worker crashed on a bad API key. Its `result` reports the failure, as it would without tasks. `failed` is used only when the server stopped while the task was running: the run is marked interrupted and the task reports a JSON-RPC internal error. If the process is killed outright, the run stops beating its heartbeat; after `runs.stale_after_s` (default 180 s) it is marked failed and its task reports the same error, either when someone asks for it or when a server starts.
 - **Security.** Task ids carry 192 random bits. When the transport authenticates callers, a task is visible only to the caller that created it; anyone else gets "Task not found".
 - **Settings** in the `tasks:` section: `enabled`, `ttl_ms` (default 24 hours, after which the handle is deleted and an unfinished run is stopped) and `poll_interval_ms` (default 2000).
 - Python clients on the same SDK can pass `chain_of_command.tasks.TasksClient(on_input=...)` to `mcp.Client(extensions=[...])`. `call_tool("run_task", ...)` then polls the task and returns the final result.
@@ -153,7 +153,7 @@ src/chain_of_command/
   store.py           SQLite run state + event log (audit trail)
   demo.py            offline rule-based model
   eval/              runner (arms, compute matching, simulated caller), metrics, report, tasks
-tests/               69 offline tests
+tests/               73 offline tests
 ```
 
 ## Security notes

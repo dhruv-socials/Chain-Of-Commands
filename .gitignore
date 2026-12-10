@@ -10,3 +10,5 @@ venv/
 
 # Private developer docs: never commit (the repo is public)
 docs-private/
+build/
+dist/

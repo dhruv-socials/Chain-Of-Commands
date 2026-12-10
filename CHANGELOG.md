@@ -28,10 +28,18 @@
 - Runs record the authenticated caller that started them (`owner`). `get_status`, `get_result`, `get_claims`, `get_trace`, `answer_questions` and the question retry of `run_task` treat another caller's run as unknown, and `list_runs` shows only the caller's runs and runs without an owner. Over stdio nothing changes.
 - Existing databases gain the `owner` column automatically when opened.
 
+**Liveness**
+- An executing run beats a heartbeat every `runs.heartbeat_s` seconds (default 15). A run that is planning, working or assembling but silent for `runs.stale_after_s` (default 180) is marked failed: by a sweep when the server starts, and whenever a tool or `tasks/get` looks at it. Its task becomes `failed` with the same interrupted error as on a clean shutdown. Before, a killed process left its runs and tasks `working`.
+
+**Budget**
+- Calls in flight reserve their estimated tokens (prompt length / 4 plus the average reply so far for their role), and the budget check counts those reservations. Workers started together can no longer all pass the check before any of them is charged, so the token cap is overshot only by the estimation error.
+
 **Other**
+- The answer review also checks cited sentences: one that says more than the claims it cites is rewritten as those claims' text with their citations (`rewritten_sentences` in the `result` event).
+- `LICENSE` file added (Apache-2.0, as already declared). `pyproject.toml` now uses the SPDX licence expression and needs `setuptools>=77`.
 - `answer_questions` returns an error, without resuming anything, when the run is not waiting for answers. Before, it could restart a run left half-finished.
 - GitHub Actions now runs on pushes to `master` (it was set to `main`, which this repo does not have), and uses `actions/checkout@v7` and `actions/setup-python@v7` (Node 24).
-- 36 new tests (69 total).
+- 40 new tests (73 total).
 
 ## 0.2.0
 
