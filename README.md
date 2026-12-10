@@ -169,3 +169,7 @@ tests/               69 offline tests
 
 - **A larger, hand-labelled trap set.** Plus calibrating the judge against human labels, and an injection test set.
 - **A live "mission control" UI** built on the event log.
+
+## License
+
+Apache License 2.0. See [LICENSE](LICENSE).
