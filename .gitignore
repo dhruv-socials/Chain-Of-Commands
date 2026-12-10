@@ -7,3 +7,6 @@ config.yaml
 .pytest_cache/
 .venv/
 venv/
+
+# Private developer docs: never commit (the repo is public)
+docs-private/
