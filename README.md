@@ -1,19 +1,68 @@
-# Chain of Command
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.svg">
+    <img alt="Chain of Command" src="docs/assets/logo-light.svg" width="460">
+  </picture>
+</h1>
 
-A team of AI agents, exposed as an MCP server, that returns answers where **every factual claim is backed by a quoted source or clearly flagged**. Any MCP client (Claude Desktop, Cursor, VS Code, your own agent) can hand it a task.
+<p align="center">
+  <b>Answers you can check.</b><br>
+  A reviewed team of AI agents, served over MCP. Every factual claim in its answer is quoted from a source, or listed as a gap.
+</p>
 
-It also contains an evaluation harness that measures whether the team actually beats a single agent given the **same token budget**, using made-up facts, contradictions and claim precision as the metrics, not just final accuracy.
+<p align="center">
+  <a href="https://github.com/dhruv-socials/Chain-Of-Commands/actions/workflows/tests.yml"><img alt="tests" src="https://github.com/dhruv-socials/Chain-Of-Commands/actions/workflows/tests.yml/badge.svg"></a>
+  <img alt="Python 3.11 | 3.12 | 3.13" src="https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-3776ab">
+  <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
+  <img alt="MCP spec 2026-07-28" src="https://img.shields.io/badge/MCP-2026--07--28-8b7cff">
+</p>
+
+<p align="center">
+  <img alt="Terminal output of coc demo --search: the plan, each claim's verdict, the team's question and the cited answer" src="docs/assets/demo.svg" width="820"><br>
+  <sub><code>coc demo --search</code>: offline, no API key</sub>
+</p>
+
+Any MCP client (Claude Desktop, Cursor, VS Code, your own agent) can hand Chain of Command a task and a few documents. A Commander splits the work, workers report small claims with exact quotes, and reviewers check every claim before the answer is written.
+
+## Why Chain of Command
+
+- **Every claim has a receipt.** A factual claim must quote its source word for word, and code checks that the quote is really there before a model judges whether it supports the claim.
+- **Reviewed by a different model.** By default the reviewers come from a different model family than the workers, so they don't share the same blind spots.
+- **Asks instead of guessing.** When only you know something, such as your budget, the run pauses and asks. Anything still unknown is listed as a gap, never filled in.
+- **Measured, not assumed.** An evaluation harness compares the team with a single agent given the **same token budget**, scoring made-up facts, contradictions and claim precision, not just final accuracy.
+
+## Quick start
+
+Requires Python 3.11+.
+
+```bash
+pip install -e ".[llm,dev]"   # 1. install
+coc demo                      # 2. watch a full run offline (a rule-based demo model, no API key)
+```
+
+3. Connect it to your MCP client: see [Use it from Claude Desktop](#use-it-from-claude-desktop).
+
+More to try:
+
+```bash
+coc demo --search             # the same, with offline canned web pages for the workers to search
+coc run "Summarise the risks" --doc notes.md   # a real task with real models (needs their API keys)
+pytest                        # 76 tests, all offline
+```
 
 ## How it works
 
-```
-Caller ──task──► MCP server ──► Commander ──subtasks──► Workers (parallel)
-  ▲               │  ▲            team or solo?            │ claims + quotes
-  │  questions ◄──┘  └─────────── needs info ◄─────────────┤ or questions
-  │                                                        ▼
-  └── verified answer + gaps ◄── Reviewers ◄── Claim ledger
-                                  │  evidence · consistency · scope
-                                  └── reject: revise with evidence ──► Workers
+```mermaid
+flowchart LR
+    caller([MCP client]) -- task + documents --> cmd[Commander<br/>team or solo?]
+    cmd -- job cards --> workers[Workers<br/>in parallel]
+    workers -- claims + quotes --> ledger[(Claim ledger)]
+    ledger --> reviewers{Reviewers<br/>evidence · consistency · scope}
+    reviewers -- rejected: revise --> workers
+    workers -. needs info .-> ask[/Question to the caller/]
+    ask -. answer becomes a document .-> workers
+    reviewers -- verified claims --> asm[Assembler<br/>+ answer review]
+    asm -- cited answer + gaps --> caller
 ```
 
 1. **Commander** decides whether the task needs a team or one agent, lists the requirements, and writes a job card per worker (objective, documents, acceptance criteria).
@@ -26,17 +75,6 @@ Caller ──task──► MCP server ──► Commander ──subtasks──�
 5. **Revision loop:** rejected work goes back to its author, up to `max_revision_rounds` times. Anything still unresolved after that becomes a listed gap, never a silent guess.
 6. **Ask, don't invent:** if information is missing, the run pauses and asks the caller. A caller's answer becomes a citable document. A skipped question becomes a gap.
 7. **Assembler** writes the final answer from verified claims only, cites `[c3]`-style ids, and appends a "Gaps and open questions" section. A last review checks every sentence of the answer against the verified claims (`features.answer_review`): a sentence without a citation that adds a fact is removed, and a cited sentence that says more than its claims is rewritten as their own text.
-
-## Install
-
-Requires Python 3.11+.
-
-```bash
-pip install -e ".[llm,dev]"
-coc demo                  # offline demo with a rule-based fake model, no API key needed
-coc demo --search         # the same, with offline canned web pages for the workers to search
-pytest                    # 62 tests, all offline
-```
 
 ## Use it from Claude Desktop
 
@@ -152,9 +190,13 @@ src/chain_of_command/
   prompts.py         all prompts; untrusted text always inside <data> blocks
   store.py           SQLite run state + event log (audit trail)
   demo.py            offline rule-based model
+  console.py         terminal view of a run for `coc demo` / `coc run`
   eval/              runner (arms, compute matching, simulated caller), metrics, report, tasks
-tests/               73 offline tests
+tests/               76 offline tests
+docs/assets/         logo and the README screenshot
 ```
+
+The screenshot is the real demo output. After changing the terminal view, regenerate it with `coc demo --search --svg docs/assets/demo.svg`.
 
 ## Security notes
 
@@ -165,7 +207,7 @@ tests/               73 offline tests
 - `answer_questions` only resumes a run that is waiting for answers; it cannot restart a run left half-finished.
 - Question forms tell users never to enter passwords or keys. The spec requires URL-mode elicitation for secrets, and this server never asks for them.
 
-## Not done yet (next steps)
+## Roadmap
 
 - **A larger, hand-labelled trap set.** Plus calibrating the judge against human labels, and an injection test set.
 - **A live "mission control" UI** built on the event log.

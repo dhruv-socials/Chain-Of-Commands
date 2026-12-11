@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="460" height="96" viewBox="0 0 460 96" role="img" aria-label="Chain of Command">
+  <title>Chain of Command</title>
+  <defs>
+    <linearGradient id="rank" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#a99cff"/>
+      <stop offset="1" stop-color="#6d5ef8"/>
+    </linearGradient>
+  </defs>
+  <g fill="none" stroke="url(#rank)" stroke-width="9" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M14 36 L42 16 L70 36"/>
+    <path d="M14 57 L42 37 L70 57" opacity="0.72"/>
+    <path d="M14 78 L42 58 L70 78" opacity="0.45"/>
+  </g>
+  <text x="92" y="52" font-family="'Segoe UI', -apple-system, Helvetica, Arial, sans-serif" font-size="38" font-weight="600" letter-spacing="-0.5" fill="#e6edf3">Chain of Command</text>
+  <text x="94" y="78" font-family="'Segoe UI', -apple-system, Helvetica, Arial, sans-serif" font-size="15" letter-spacing="2.2" fill="#9198a1">VERIFIED ANSWERS · MCP SERVER</text>
+</svg>

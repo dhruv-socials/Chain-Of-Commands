@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+**Terminal output and README**
+- `coc demo` and `coc run` have a new terminal view built on `rich` (a new dependency). It shows a header with the task, sources and models, then the run as it happens, read from the event log: the plan as a tree, each claim's verdict (rejections with their reason), searches, messages between workers, contradictions and uncovered requirements. Questions get a styled prompt, the answer is rendered in a panel, and a summary line gives verified and withdrawn claims, rounds, questions, searches, tokens and the run id to inspect.
+- A spinner shows the current step on a real terminal. Pipes and logs get plain lines; consoles that can't show the symbols get ASCII stand-ins instead of an error. `NO_COLOR` is honoured.
+- `coc demo --svg PATH` also saves the output as an SVG image. The README screenshot is made this way.
+- The README now opens with a logo, badges, the demo screenshot, a short "Why Chain of Command" and a three-step quick start. The architecture diagram is Mermaid.
+- The demo's worker roles are named after their documents ("northwind cloud analyst").
+
 **Web search**
 - Workers can search the web for public facts the documents lack. Off by default; set `search.provider` to `tavily` or `brave` and the matching API key (`TAVILY_API_KEY` / `BRAVE_API_KEY`, or `search.api_key_env`).
 - Each result becomes a citable `web` document (`web1`, `web2` …). Claims built on it pass the same verbatim quote check and evidence review as any other. The worker that searched runs again next round to cite the results.
