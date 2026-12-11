@@ -87,7 +87,7 @@ class DemoLLM:
             if i == 0:
                 rids += [r["id"] for r in reqs[len(docs):]]
             subtasks.append({
-                "id": f"s{i + 1}", "role": f"{_slug(d['title'] or d['id'])}_analyst",
+                "id": f"s{i + 1}", "role": f"{_slug(' '.join((d['title'] or d['id']).split()[:2]))}_analyst",
                 "objective": f"Extract the facts about {d['title'] or d['id']} that matter for the task.",
                 "doc_ids": [d["id"]], "acceptance_criteria": ["every fact quotes the document"], "requirement_ids": rids,
             })

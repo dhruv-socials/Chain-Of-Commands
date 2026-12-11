@@ -15,6 +15,7 @@ dependencies = [
     "httpx2>=2.10",  # web search providers (already required by mcp)
     "pydantic>=2.7",
     "pyyaml>=6",
+    "rich>=13",  # terminal output of coc demo / coc run
 ]
 
 [project.optional-dependencies]
