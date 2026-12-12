@@ -28,6 +28,18 @@ async def test_the_terminal_view_tells_the_story_of_a_run():
     assert "6 verified" in text and st.run_id in text  # summary
 
 
+async def test_a_declined_question_shows_as_a_gap_not_a_guess():
+    out = io.StringIO()
+    console = Console(file=out, width=100, force_terminal=False)
+    orch = Orchestrator(DemoLLM(), Settings(), RunStore(":memory:"))
+    st = await watch(console, orch, DEMO_TASK, DEMO_DOCS, model="demo", auto_answer="")
+    text = out.getvalue()
+    assert st.phase == RunPhase.DONE
+    assert "declined" in text.lower()  # the prompt shows the caller declined
+    assert "Gaps and open questions" in text
+    assert "budget is" not in text  # no budget was invented
+
+
 def test_demo_can_save_an_svg_for_the_readme(tmp_path, capsys):
     path = tmp_path / "assets" / "demo.svg"
     main(["demo", "--svg", str(path)])
