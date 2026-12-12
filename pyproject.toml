@@ -10,6 +10,16 @@ readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
+keywords = ["mcp", "model-context-protocol", "multi-agent", "llm", "fact-checking", "citations"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
 dependencies = [
     "mcp>=2.3,<3",
     "httpx2>=2.10",  # web search providers (already required by mcp)
@@ -21,6 +31,11 @@ dependencies = [
 [project.optional-dependencies]
 llm = ["litellm>=1.80"]
 dev = ["pytest>=8", "pytest-asyncio>=0.23"]
+
+[project.urls]
+Homepage = "https://github.com/dhruv-socials/Chain-Of-Commands"
+Issues = "https://github.com/dhruv-socials/Chain-Of-Commands/issues"
+Changelog = "https://github.com/dhruv-socials/Chain-Of-Commands/blob/master/CHANGELOG.md"
 
 [project.scripts]
 coc = "chain_of_command.cli:main"
