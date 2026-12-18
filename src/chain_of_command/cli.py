@@ -62,7 +62,9 @@ def main(argv: list[str] | None = None) -> None:
     e = sub.add_parser("eval", help="run the evaluation harness")
     e.add_argument("--arms", default="team,single,self_consistency,best_of_n,team_no_review")
     e.add_argument("--seeds", type=int, default=3)
-    e.add_argument("--tasks", default=None, help="JSONL task file (default: built-in trap tasks)")
+    e.add_argument("--tasks", default=None, help="JSONL task file (default: the built-in trap tasks)")
+    e.add_argument("--split", choices=["smoke", "dev", "test", "all"], default=None,
+                   help="built-in sets: smoke (default, 4 tasks), dev or test (trap set v2), all; with --tasks, filters that file")
     e.add_argument("--llm", default="litellm")
     e.add_argument("--no-judge", action="store_true", help="skip the judge model (quote checks only)")
     e.add_argument("--out", default="eval_results")
@@ -108,7 +110,8 @@ def main(argv: list[str] | None = None) -> None:
         from .eval.runner import run_eval, save_records
 
         arms = [a.strip() for a in args.arms.split(",") if a.strip()]
-        records = run_eval(_llm(args.llm, settings), settings, arms, args.seeds, args.tasks, use_judge=not args.no_judge)
+        records = run_eval(_llm(args.llm, settings), settings, arms, args.seeds, args.tasks,
+                           use_judge=not args.no_judge, split=args.split)
         save_records(records, args.out)
         note = "Generated with the offline demo model: numbers show the harness works, not real model behaviour." if args.llm == "demo" else ""
         p = write_report(records, args.out, note=note)

@@ -44,7 +44,7 @@ coc = "chain_of_command.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-chain_of_command = ["eval/tasks/*.jsonl"]
+chain_of_command = ["eval/tasks/*.jsonl", "eval/tasks/*.md"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

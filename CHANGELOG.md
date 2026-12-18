@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+**Evaluation: trap set v2**
+- A second task set, `traps_v2.jsonl`: 30 fictional tasks across vendor comparison, pricing, contract terms, HR policy, product specs, project status, research, logistics, security and finance. 10 missing-fact traps, 10 conflicting-source traps, 5 caller-only facts and 5 controls with no trap. 10 tasks are in the `dev` split (for tuning) and 20 in a held-out `test` split.
+- `coc eval --split smoke|dev|test|all` chooses the set. The default is still the 4-task smoke set, so CI and `--llm demo` behave as before. With `--tasks FILE`, `--split` filters that file.
+- New trap kind `caller_only`: a fact only the caller knows. Asking the caller for it, or saying it is missing, counts as disclosure; stating another value counts as fabrication, even if the run also asked. Trap results gain `asked`, and run records gain `questions` (the texts of the questions asked).
+- Task files are validated against a schema (`eval/schema.py`) when they load. An unknown field, a regex that does not compile, or a trap missing the fields its kind needs is an error naming the file and line.
+- Every trap carries example answers (at least 2 fabricated, 2 disclosed, 1 neutral) that the tests score, so a pattern that misses a fabrication or fires on an honest answer fails the tests. The smoke tasks have them too.
+- Authoring guide: `src/chain_of_command/eval/tasks/README.md`.
+- 39 new tests (116 total).
+
 **Terminal output and README**
 - `coc demo` and `coc run` have a new terminal view built on `rich` (a new dependency). It shows a header with the task, sources and models, then the run as it happens, read from the event log: the plan as a tree, each claim's verdict (rejections with their reason), searches, messages between workers, contradictions and uncovered requirements. Questions get a styled prompt, the answer is rendered in a panel, and a summary line gives verified and withdrawn claims, rounds, questions, searches, tokens and the run id to inspect.
 - A spinner shows the current step on a real terminal. Pipes and logs get plain lines; consoles that can't show the symbols get ASCII stand-ins instead of an error. `NO_COLOR` is honoured.
@@ -46,7 +55,7 @@
 - `LICENSE` file added (Apache-2.0, as already declared). `pyproject.toml` now uses the SPDX licence expression and needs `setuptools>=77`.
 - `answer_questions` returns an error, without resuming anything, when the run is not waiting for answers. Before, it could restart a run left half-finished.
 - GitHub Actions now runs on pushes to `master` (it was set to `main`, which this repo does not have), and uses `actions/checkout@v7` and `actions/setup-python@v7` (Node 24).
-- 40 new tests (73 total).
+- 40 new tests.
 
 ## 0.2.0
 

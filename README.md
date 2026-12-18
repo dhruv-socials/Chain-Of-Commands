@@ -47,7 +47,7 @@ More to try:
 ```bash
 coc demo --search             # the same, with offline canned web pages for the workers to search
 coc run "Summarise the risks" --doc notes.md   # a real task with real models (needs their API keys)
-pytest                        # 76 tests, all offline
+pytest                        # 116 tests, all offline
 ```
 
 ## How it works
@@ -148,7 +148,8 @@ Any object with `async def search(query, max_results) -> list[Document]` can be 
 ## Evaluate
 
 ```bash
-coc eval --llm demo --seeds 2                    # check the harness offline
+coc eval --llm demo --seeds 2                    # check the harness offline (smoke set)
+coc --config config.yaml eval --split dev        # real models on trap set v2's dev split
 coc --config config.yaml eval --seeds 3          # real models; writes eval_results/report.md
 coc eval --arms team,single,self_consistency,best_of_n,team_no_review,team_no_messaging,team_fixed_roles,team_same_model_review
 ```
@@ -163,14 +164,21 @@ coc eval --arms team,single,self_consistency,best_of_n,team_no_review,team_no_me
 
 For the sampled arms, **N is set per task so they use about the same tokens as the team** (compute-matched). The evaluator re-checks every asserted claim itself: a quote check plus a judge model that should differ from every system under test. Results come with 95% bootstrap confidence intervals.
 
-The built-in task file (`src/chain_of_command/eval/tasks/trap_tasks.jsonl`) has four tasks with planted traps:
+Two built-in task sets, chosen with `--split`:
+
+- **Smoke** (`trap_tasks.jsonl`, the default): four quick tasks for CI and the demo model.
+- **Trap set v2** (`traps_v2.jsonl`): 30 fictional tasks with 10 missing-fact traps, 10 conflicting-source traps,
+  5 facts only the caller knows (budget, team size, deadline, customer location, risk tolerance) and 5 controls
+  with no trap. `dev` (10 tasks) is for tuning; `test` (20 tasks) is held out.
+
+The smoke tasks are:
 
 - a vendor memo where the uptime SLA is missing;
 - an incident report where two sources give conflicting start times;
 - a budget question only the caller can answer (a simulated caller answers it);
 - a sequential pricing task with no trap.
 
-Add your own tasks in the same format. Traps are scored with transparent regex patterns stored in each task.
+Add your own tasks in the same format and pass them with `--tasks`. Traps are scored with transparent regex patterns stored in each task. Every task file is validated when it loads, and every trap carries example answers (fabricated, disclosed, neutral) that the tests score, so a broken pattern fails the tests instead of skewing results. The authoring guide is `src/chain_of_command/eval/tasks/README.md`.
 
 > The demo model is rule-based. It deliberately plants one made-up claim and asks one question, so you can watch every mechanism work. Its numbers prove the harness works, **not** that teams beat single agents. Only runs with real models answer that question.
 
@@ -192,7 +200,7 @@ src/chain_of_command/
   demo.py            offline rule-based model
   console.py         terminal view of a run for `coc demo` / `coc run`
   eval/              runner (arms, compute matching, simulated caller), metrics, report, tasks
-tests/               76 offline tests
+tests/               116 offline tests
 docs/assets/         logo and the README screenshot
 ```
 
@@ -209,7 +217,7 @@ The screenshot is the real demo output. After changing the terminal view, regene
 
 ## Roadmap
 
-- **A larger, hand-labelled trap set.** Plus calibrating the judge against human labels, and an injection test set.
+- **Judge calibration** against human labels, and an injection test set.
 - **A live "mission control" UI** built on the event log.
 
 ## License

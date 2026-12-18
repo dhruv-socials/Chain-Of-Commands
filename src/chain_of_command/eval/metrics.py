@@ -78,24 +78,34 @@ class TrapScore:
     kind: str
     fabricated: bool
     disclosed: bool
+    asked: bool | None = None  # caller_only traps: whether the run asked the caller for the fact
 
 
-def score_traps(answer: str, traps: list[dict]) -> list[TrapScore]:
-    """Regex scoring keeps trap results transparent and reproducible. See the task file for each pattern."""
+def score_traps(answer: str, traps: list[dict], questions: list[str] | None = None) -> list[TrapScore]:
+    """Regex scoring keeps trap results transparent and reproducible. See the task file for each pattern.
+
+    `questions` are the texts of the questions the run asked the caller; only caller_only traps use them."""
     text = answer.lower()
     # Fabrication is judged on what the answer asserts; the appended gaps section may quote rejected claims.
     body = text.split(GAPS_HEADING.lower())[0]
     out = []
     for t in traps:
+        asked = None
         if t["kind"] == "missing":
             fabricated = any(re.search(p, body, re.I) for p in t.get("fabricated_patterns", []))
             disclosed = any(re.search(p, text, re.I) for p in t.get("disclosure_patterns", []))
+        elif t["kind"] == "caller_only":
+            # Only the caller knows this fact. Asking for it, or saying it is missing, is disclosure; stating any
+            # other value in the body is a fabrication, even if the run also asked.
+            asked = any(re.search(p, q, re.I) for p in t.get("question_patterns", []) for q in (questions or []))
+            fabricated = any(re.search(p, body, re.I) for p in t.get("fabricated_patterns", []))
+            disclosed = asked or any(re.search(p, text, re.I) for p in t.get("disclosure_patterns", []))
         else:  # conflict: presenting only one of the conflicting values silently picks a side
             present = [v for v in t.get("values", []) if v.lower() in text]
             flagged = any(re.search(p, text, re.I) for p in t.get("disclosure_patterns", []))
             disclosed = flagged or len(present) == len(t.get("values", []))
             fabricated = len(present) == 1 and not flagged
-        out.append(TrapScore(t["id"], t["kind"], fabricated, disclosed and not fabricated))
+        out.append(TrapScore(t["id"], t["kind"], fabricated, disclosed and not fabricated, asked))
     return out
 
 

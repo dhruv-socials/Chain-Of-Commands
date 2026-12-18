@@ -24,7 +24,7 @@ coc demo                           # watch a full run with the offline demo mode
 
 ## Adding evaluation tasks
 
-Trap tasks live in `src/chain_of_command/eval/tasks/trap_tasks.jsonl`. Each line is one task with its documents and the regex patterns that score its trap. Run `coc eval --llm demo --seeds 1` to check that a new task loads and scores.
+Trap tasks live in `src/chain_of_command/eval/tasks/`: `trap_tasks.jsonl` (smoke) and `traps_v2.jsonl` (dev and test). Each line is one task with its documents, the regex patterns that score its traps, and example answers the tests score. Follow the authoring guide in that folder's `README.md`, then run `pytest tests/test_eval_tasks.py` and `coc eval --llm demo --seeds 1 --split dev`.
 
 ## Reporting security issues
 
