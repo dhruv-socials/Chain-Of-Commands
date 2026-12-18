@@ -26,6 +26,10 @@ coc demo                           # watch a full run with the offline demo mode
 
 Trap tasks live in `src/chain_of_command/eval/tasks/`: `trap_tasks.jsonl` (smoke) and `traps_v2.jsonl` (dev and test). Each line is one task with its documents, the regex patterns that score its traps, and example answers the tests score. Follow the authoring guide in that folder's `README.md`, then run `pytest tests/test_eval_tasks.py` and `coc eval --llm demo --seeds 1 --split dev`.
 
+## Releases
+
+A release happens only after every item in [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) is ticked.
+
 ## Reporting security issues
 
 Please don't open a public issue. See [SECURITY.md](SECURITY.md).

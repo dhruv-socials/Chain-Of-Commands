@@ -7,6 +7,15 @@ from chain_of_command.orchestrator import Orchestrator
 from chain_of_command.store import RunStore
 
 
+@pytest.fixture(autouse=True)
+def isolated_home(tmp_path, monkeypatch):
+    """Keep every test away from the real ~/.chain_of_command: its config and run database."""
+    monkeypatch.setenv("COC_HOME", str(tmp_path / "coc_home"))
+    monkeypatch.delenv("COC_CONFIG", raising=False)
+    monkeypatch.delenv("COC_DB", raising=False)
+    return tmp_path / "coc_home"
+
+
 @pytest.fixture
 def vendor_docs():
     return [

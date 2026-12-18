@@ -10,6 +10,15 @@ import yaml
 from pydantic import BaseModel, Field
 
 
+def coc_home() -> Path:
+    """Where Chain of Command keeps its own files: the user config and the run database. $COC_HOME overrides it."""
+    return Path(os.environ.get("COC_HOME") or Path.home() / ".chain_of_command")
+
+
+def user_config_path() -> Path:
+    return coc_home() / "config.yaml"
+
+
 class ModelConfig(BaseModel):
     """LiteLLM model names, e.g. "anthropic/claude-sonnet-5-5", "openai/gpt-5-mini", "ollama/qwen3:8b"."""
 
@@ -90,13 +99,32 @@ class Settings(BaseModel):
     search: SearchConfig = Field(default_factory=SearchConfig)
     tasks: TasksConfig = Field(default_factory=TasksConfig)
     runs: RunsConfig = Field(default_factory=RunsConfig)
-    db_path: str = "chain_of_command.db"
+    db_path: str | None = Field(None, description="SQLite file for runs. Unset = $COC_DB, else <COC_HOME>/runs.db, "
+                                                  "so every command sees the same runs from any folder")
+
+    def database(self) -> str:
+        """The run database to open: $COC_DB, then `db_path`, then the shared one in the Chain of Command home."""
+        path = os.environ.get("COC_DB") or self.db_path
+        if path:
+            return path
+        home = coc_home()
+        home.mkdir(parents=True, exist_ok=True)
+        return str(home / "runs.db")
+
+    @staticmethod
+    def source(path: str | os.PathLike | None = None) -> Path | None:
+        """The config file `load` reads: the given path, then $COC_CONFIG, then the user config if it exists."""
+        given = path or os.environ.get("COC_CONFIG")
+        if given:
+            return Path(given)
+        user = user_config_path()
+        return user if user.is_file() else None
 
     @classmethod
     def load(cls, path: str | os.PathLike | None = None) -> "Settings":
-        """Load from YAML. Falls back to $COC_CONFIG, then defaults."""
-        path = path or os.environ.get("COC_CONFIG")
-        if not path:
+        """Load from YAML (see `source`), or the defaults when there is no config file."""
+        src = cls.source(path)
+        if src is None:
             return cls()
-        data = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+        data = yaml.safe_load(src.read_text(encoding="utf-8")) or {}
         return cls.model_validate(data)

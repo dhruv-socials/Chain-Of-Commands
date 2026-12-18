@@ -22,3 +22,5 @@ jobs:
       - run: pytest -q
       - run: coc demo
       - run: coc demo --search
+      - run: coc init
+      - run: coc runs

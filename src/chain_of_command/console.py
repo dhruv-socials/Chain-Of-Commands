@@ -1,11 +1,13 @@
-"""Terminal view of a run for `coc demo` and `coc run`.
+"""Terminal view of a run for `coc demo`, `coc run`, `coc show` and `coc answer`.
 
 The view reads the run's event log (the same audit trail `get_trace` serves) and prints each new event as it
 happens: the plan, every verdict, searches, messages, contradictions. Then it shows the answer and a summary.
+`replay` prints a finished or paused run from the same log, so a past run looks the way it did live.
 """
 
 from __future__ import annotations
 
+import asyncio
 import re
 from collections.abc import Awaitable, Callable
 from contextlib import AbstractContextManager, nullcontext
@@ -21,7 +23,7 @@ from rich.tree import Tree
 
 from . import __version__
 from .evidence import normalize
-from .models import ClaimStatus, Document, Question, RunPhase
+from .models import TERMINAL_PHASES, ClaimStatus, Document, Question, RunPhase
 from .orchestrator import Orchestrator, RunState
 
 ACCENT = "#8b7cff"
@@ -60,9 +62,11 @@ class RunView:
     """Prints a run as it happens. Call `header`, then `progress()` as the orchestrator's progress callback inside
     `working()`, then `flush()` and `result()`."""
 
-    def __init__(self, console: Console, orch: Orchestrator):
+    def __init__(self, console: Console, orch: Orchestrator, *, replay: bool = False):
         self.console = console
         self.orch = orch
+        self.replay = replay  # printing a stored run: rounds and questions come from the log, not from progress
+        self.answers: dict[str, str | None] = {}  # replay: the caller's answers, which the log does not hold
         self.run_id: str | None = None
         self._seen = 0
         self._round: int | None = None
@@ -75,13 +79,16 @@ class RunView:
 
     # ------------------------------------------------------------------ header and progress
 
-    def header(self, task: str, documents: list[Document], model: str) -> None:
+    def header(self, task: str, documents: list[Document], model: str | None = None, run: str | None = None) -> None:
         grid = Table.grid(padding=(0, 2))
         grid.add_column(style="dim", no_wrap=True)
         grid.add_column()
         grid.add_row("Task", Text(task, style="bold"))
-        grid.add_row("Sources", ", ".join(d.title or d.id for d in documents) or "none")
-        grid.add_row("Models", model)
+        grid.add_row("Sources", Text(", ".join(d.title or d.id for d in documents) or "none"))  # titles are data, not markup
+        if model:
+            grid.add_row("Models", Text(model))
+        if run:
+            grid.add_row("Run", Text(run))
         self.console.print(Panel(grid, title=f"[bold {ACCENT}]Chain of Command[/]", title_align="left",
                                  subtitle=f"[dim]v{__version__}[/]", subtitle_align="right", border_style=ACCENT,
                                  padding=(1, 2)))
@@ -95,13 +102,17 @@ class RunView:
         self._status = self.console.status("Starting", spinner="dots", spinner_style=ACCENT)
         return self._status
 
+    def _round_rule(self, n: int) -> None:
+        if n != self._round:
+            self._round = n
+            self.console.rule(Text(f"Round {n}", style="dim"), style="dim", align="left")
+
     def progress(self) -> Callable[[str, float, str], Awaitable[None]]:
         async def report(phase: str, frac: float, message: str) -> None:
             self.flush()
             m = _ROUND.match(message)
-            if m and int(m.group(1)) != self._round:
-                self._round = int(m.group(1))
-                self.console.rule(Text(f"Round {self._round}", style="dim"), style="dim", align="left")
+            if m:
+                self._round_rule(int(m.group(1)))
             if self._status is not None:
                 self._status.update(Text.assemble((message, "bold"), (f"  {frac:.0%}", "dim")))
         return report
@@ -122,13 +133,15 @@ class RunView:
         grid.add_column(width=2, no_wrap=True)
         grid.add_column(width=5, no_wrap=True, style="dim")
         grid.add_column(ratio=1)
-        grid.add_row(Text(icon, style=style), label, text if isinstance(text, Text) else Text(text))
+        grid.add_row(Text(icon, style=style), Text(label), text if isinstance(text, Text) else Text(text))
         if note:
             grid.add_row("", "", Text(note, style="dim"))
         self.console.print(grid)
 
     def _event(self, ev: dict[str, Any]) -> None:
         kind, agent = ev["kind"], ev.get("agent") or ""
+        if self.replay and ev.get("round") is not None and kind != "revision_limit":
+            self._round_rule(int(ev["round"]))  # live, the rule comes from the progress messages
         if kind == "plan":
             self._plan(ev["plan"])
         elif kind == "worker_output":
@@ -184,7 +197,18 @@ class RunView:
                        ev.get("note"))
         elif kind in ("failed", "interrupted"):
             self._line(self.sym["warn"], BAD, "", Text(_short(ev.get("error") or ev.get("reason") or kind, 200), style=BAD))
-        # created, question, answer, result, task_*: shown elsewhere or not needed here
+        elif kind == "question" and self.replay:
+            q = ev.get("question") or {}
+            self.console.print()
+            self.console.print(Text.assemble((self.sym["q"] + " ", f"bold {ACCENT}"), ("The team asked: ", "bold"),
+                                             q.get("text", "")))
+            if q.get("why"):
+                self.console.print(Text(f"  {q['why']}", style="dim"))
+        elif kind == "answer" and self.replay:
+            ans = self.answers.get(ev.get("question_id", "")) if ev.get("answered") else None
+            self.console.print(Text.assemble((f"  {self.sym['prompt']} ", ACCENT), ans or "(declined)"))
+            self.console.print()
+        # created, result, task_*, and live questions and answers (asked through `ask`): shown elsewhere
 
     def _plan(self, plan: dict[str, Any]) -> None:
         subtasks, reqs = plan.get("subtasks", []), plan.get("requirements", [])
@@ -241,7 +265,36 @@ class RunView:
         if r.usage.cost_usd:
             parts.append(Text(f"${r.usage.cost_usd:.4f}", style="dim"))
         self.console.print(Text(f"  {sym['sep']}  ", style="dim").join(parts))
-        self.console.print(Text(f"Inspect every claim and step with get_claims / get_trace on {st.run_id}", style="dim"))
+        self.console.print(Text(f"Inspect every claim and step: coc show {st.run_id} --claims --trace", style="dim"))
+
+
+def _ask_pending(view: RunView, st: RunState, auto_answer: str | None) -> dict[str, str | None]:
+    questions = {q.id: q for q in st.questions}
+    answers = {qid: view.ask(questions[qid], auto_answer) for qid in st.pending_question_ids}
+    view.console.print()
+    return answers
+
+
+async def _drive(view: RunView, answers: dict[str, str | None] | None, auto_answer: str | None) -> RunState:
+    """Advance the run, asking the caller whenever it pauses, until it finishes; then print the result."""
+    while True:
+        with view.working():
+            try:
+                st = await view.orch.advance(view.run_id, answers=answers, progress=view.progress())
+            except asyncio.CancelledError:  # Ctrl+C: record it now, so the run doesn't look alive until it goes stale
+                view.orch.interrupt(view.run_id, "Stopped from the terminal (Ctrl+C).")
+                raise
+            view.flush()
+        if st.phase != RunPhase.NEEDS_INPUT:
+            break
+        try:
+            answers = _ask_pending(view, st, auto_answer)
+        except (EOFError, KeyboardInterrupt):  # the run is saved and waits; nothing is lost
+            view.console.print(Text.assemble(("\nPaused. ", f"bold {WARN}"),
+                                             (f"Answer later with: coc answer {st.run_id}", "dim")))
+            return st
+    view.result(st)
+    return st
 
 
 async def watch(console: Console, orch: Orchestrator, task: str, documents: list[Document], *, model: str,
@@ -250,16 +303,68 @@ async def watch(console: Console, orch: Orchestrator, task: str, documents: list
     view = RunView(console, orch)
     view.header(task, documents, model)
     view.run_id = orch.create(task, documents)
-    answers: dict[str, str | None] | None = None
-    while True:
-        with view.working():
-            st = await orch.advance(view.run_id, answers=answers, progress=view.progress())
-            view.flush()
-        if st.phase != RunPhase.NEEDS_INPUT:
-            break
-        questions = {q.id: q for q in st.questions}
-        answers = {qid: view.ask(questions[qid], auto_answer) for qid in st.pending_question_ids}
-        console.print()
-    view.result(st)
+    return await _drive(view, None, auto_answer)
+
+
+async def resume(console: Console, orch: Orchestrator, run_id: str, *, model: str,
+                 auto_answer: str | None = None) -> RunState:
+    """Continue a run that is waiting for the caller: ask its open questions, then run it to the end."""
+    st = orch.state(run_id)
+    if st is None:
+        raise LookupError(f"no run {run_id!r}")
+    if st.phase != RunPhase.NEEDS_INPUT:
+        raise ValueError(f"run {run_id} is {st.phase.value}, not waiting for answers")
+    view = RunView(console, orch)
+    view.header(st.task, st.documents, model, run=run_id)
+    view.run_id = run_id
+    view._seen = len(orch.store.events(run_id, limit=1_000_000))  # the history is in `coc show`
+    view._claims = {c.id: c.text for c in st.claims}
+    try:
+        answers = _ask_pending(view, st, auto_answer)
+    except (EOFError, KeyboardInterrupt):
+        view.console.print(Text("\nNothing answered; the run still waits.", style="dim"))
+        return st
+    return await _drive(view, answers, auto_answer)
+
+
+def replay(console: Console, orch: Orchestrator, run_id: str, *, claims: bool = False) -> RunState:
+    """Print a stored run as the live view showed it: header, narrative, then the answer or its open questions."""
+    st = orch.state(run_id)
+    if st is None:
+        raise LookupError(f"no run {run_id!r}")
+    view = RunView(console, orch, replay=True)
+    view.answers = dict(st.answers)
+    view.header(st.task, st.documents, run=f"{run_id} {view.sym['sep']} {st.phase.value}")
+    view.run_id = run_id
+    view.flush()
+    if st.phase == RunPhase.NEEDS_INPUT:
+        n = len(st.pending_question_ids)
+        console.print(Text.assemble((f"Waiting for {n} answer{'s' * (n != 1)}. ", f"bold {WARN}"),
+                                    (f"Answer with: coc answer {run_id}", "dim")))
+    elif st.phase in TERMINAL_PHASES:
+        view.result(st)
+    else:
+        console.print(Text(f"\nRun is {st.phase.value}.", style="dim"))
+    if claims:
+        claims_table(console, st)
     return st
+
+
+def claims_table(console: Console, st: RunState) -> None:
+    """Every claim of a run with its status, evidence and review notes."""
+    style = {ClaimStatus.SUPPORTED: OK, ClaimStatus.REJECTED: BAD, ClaimStatus.DISPUTED: WARN, ClaimStatus.UNVERIFIED: WARN}
+    t = Table(title="Claims", title_justify="left", show_lines=True, expand=True)
+    t.add_column("Id", no_wrap=True)
+    t.add_column("Status", no_wrap=True)
+    t.add_column("Claim", ratio=2)
+    t.add_column("Evidence", ratio=2)
+    for c in st.claims:
+        evidence = "\n".join(f"{s.doc_id}: \"{_short(s.quote, 160)}\"" for s in c.sources)
+        if c.basis:
+            evidence = (evidence + "\n" if evidence else "") + "from " + ", ".join(c.basis)
+        notes = "\n".join(_short(n, 160) for n in c.review_notes)
+        t.add_row(Text(c.id), Text(c.status.value, style=style.get(c.status, "dim")),
+                  Text.assemble(c.text, (f"\n{c.type.value}, by {c.author}", "dim")),
+                  Text.assemble(evidence, (("\n" + notes) if notes else "", "dim")))
+    console.print(t if st.claims else Text("No claims.", style="dim"))
 

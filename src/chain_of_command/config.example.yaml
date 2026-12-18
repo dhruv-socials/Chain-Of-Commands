@@ -1,4 +1,5 @@
-# Chain of Command settings. Copy to config.yaml and point COC_CONFIG (or --config) at it.
+# Chain of Command settings. `coc init` puts this file at ~/.chain_of_command/config.yaml, which every command
+# reads by default; --config FILE or $COC_CONFIG picks another. `coc doctor` checks it.
 # Model names use LiteLLM format: provider/model. Set the matching API key env vars
 # (ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY, AWS_* for bedrock/...).
 
@@ -57,4 +58,5 @@ features:                     # switches used by the evaluation ablations
   ask_caller: true
   force_solo: false
 
-db_path: chain_of_command.db
+# Where runs are stored. Default: ~/.chain_of_command/runs.db (or $COC_DB), shared by every command.
+# db_path: chain_of_command.db

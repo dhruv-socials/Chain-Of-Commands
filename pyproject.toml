@@ -23,9 +23,9 @@ classifiers = [
 dependencies = [
     "mcp>=2.3,<3",
     "httpx2>=2.10",  # web search providers (already required by mcp)
-    "pydantic>=2.7",
-    "pyyaml>=6",
-    "rich>=13",  # terminal output of coc demo / coc run
+    "pydantic>=2.12",  # mcp 2.3 requires it
+    "pyyaml>=6.0.2",  # first release with wheels for Python 3.12 and 3.13
+    "rich>=14.3",  # terminal output; older versions lay out the view differently
 ]
 
 [project.optional-dependencies]
@@ -44,7 +44,7 @@ coc = "chain_of_command.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-chain_of_command = ["eval/tasks/*.jsonl", "eval/tasks/*.md"]
+chain_of_command = ["eval/tasks/*.jsonl", "eval/tasks/*.md", "config.example.yaml"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

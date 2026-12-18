@@ -292,7 +292,7 @@ def make_llm(name: str | None = None, settings: Settings | None = None) -> LLMCl
 
 def main(config: str | None = None, llm: str | None = None) -> None:
     settings = Settings.load(config)
-    orch = Orchestrator(make_llm(llm, settings), settings, RunStore(settings.db_path), search=make_search(settings.search))
+    orch = Orchestrator(make_llm(llm, settings), settings, RunStore(settings.database()), search=make_search(settings.search))
     build_server(orch).run("stdio")
 
 

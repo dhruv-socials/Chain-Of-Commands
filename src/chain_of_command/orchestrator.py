@@ -76,7 +76,7 @@ class Orchestrator:
                  search: SearchProvider | None = None):
         self.llm = llm
         self.settings = settings or Settings()
-        self.store = store or RunStore(self.settings.db_path)
+        self.store = store or RunStore(self.settings.database())
         self.search = search  # None = workers cannot search the web
 
     # ------------------------------------------------------------------ public API
@@ -231,7 +231,7 @@ class Orchestrator:
             for n in active:
                 withdrawn = ledger.withdraw_author(n)  # a rerun replaces the worker's unverified claims
                 if withdrawn:
-                    self.store.log(st.run_id, "withdrawn", n, claim_ids=withdrawn)
+                    self.store.log(st.run_id, "withdrawn", n, round=st.round, claim_ids=withdrawn)
             results = await asyncio.gather(*[
                 run_worker(task=st.task, subtask=subtasks[n], teammates=[m for m in names if m != n], evidence=evidence,
                            ledger=ledger, feedback=st.feedback.get(n, []), inbox=bus.render_inbox(n),
@@ -274,7 +274,7 @@ class Orchestrator:
                 for mtype, to, body in out.messages:
                     msg = bus.send(mtype, out.subtask_id, to, body, round=st.round)
                     if msg:
-                        self.store.log(st.run_id, "message", out.subtask_id, to=to, type=mtype.value, body=body)
+                        self.store.log(st.run_id, "message", out.subtask_id, round=st.round, to=to, type=mtype.value, body=body)
                         if to != "*" and mtype in (MessageType.CHALLENGE, MessageType.REQUEST_INFO) and st.round < cfg.budget.max_revision_rounds:
                             st.rerun.append(to)
                 new_questions += self._dedupe_questions(st, out.questions)

@@ -216,7 +216,7 @@ def test_a_cancelled_run_cannot_be_revived_by_a_late_save():
 
 async def test_unknown_expired_and_malformed_requests_are_invalid_params():
     settings = Settings()
-    settings.tasks.ttl_ms = 50
+    settings.tasks.ttl_ms = 400  # long enough to reach input_required on a busy machine
     orch = _orch(settings=settings)
     async with Client(build_server(orch), extensions=[_tasks_client()]) as c:
         for call in (lambda: get_task(c.session, "task_nope"), lambda: cancel_task(c.session, "task_nope"),
@@ -230,7 +230,7 @@ async def test_unknown_expired_and_malformed_requests_are_invalid_params():
         with pytest.raises(MCPError) as err:
             await update_task(c.session, created.task_id, {"q1": "not an elicitation result"})
         assert err.value.code == -32602
-        await anyio.sleep(0.1)
+        await anyio.sleep(0.5)
         with pytest.raises(MCPError) as err:
             await get_task(c.session, created.task_id)
         assert err.value.code == -32602 and "expired" in err.value.message
@@ -238,7 +238,7 @@ async def test_unknown_expired_and_malformed_requests_are_invalid_params():
         assert orch.state(_run_id_from_events(orch, created.task_id)).phase == RunPhase.CANCELLED
 
         other = await _start(c)  # creating a task also clears handles that expired unseen
-        await anyio.sleep(0.1)
+        await anyio.sleep(0.5)
         await _start(c)
         assert orch.store.get_task(other.task_id) is None
 

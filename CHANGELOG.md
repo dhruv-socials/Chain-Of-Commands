@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+**Command line**
+- One home for everything: `~/.chain_of_command` (or `$COC_HOME`). Runs from every command and from `coc serve` go to `runs.db` there, so they can be listed and replayed from any folder. `db_path` in the config, or `$COC_DB`, still picks another file. *Changed:* the default used to be `chain_of_command.db` in the current folder; set `db_path: chain_of_command.db` to keep using an old one.
+- The config at `~/.chain_of_command/config.yaml` is read when neither `--config` nor `$COC_CONFIG` is given.
+- `coc init` writes the example config there (`--here` for `./config.yaml`). It never overwrites a file, and it shows which API keys are still missing. The example config now ships inside the package, so `coc init` works after a plain `pip install`.
+- `coc doctor` checks that the config parses, that LiteLLM is installed, that each model's API key is set (the judge's only warns, since only `coc eval` uses it), the search key when search is on, and that the database opens. `--ping` sends one tiny request to each model. It exits 1 on any problem.
+- `coc runs` lists recent runs.
+- `coc show RUN_ID` replays a stored run in the same view as a live one, from its event log. `--claims` adds every claim with its evidence and review notes; `--trace` prints the raw event log as JSON lines. An id prefix is enough.
+- `coc answer RUN_ID` answers the questions of a paused run and runs it to the end (`--answer TEXT` answers without prompting).
+- Message and withdrawal events now record their round.
+- Leaving the question prompt (Ctrl+C or Ctrl+D) pauses the run instead of crashing, and says how to answer later.
+- Fixed: a task, document title or worker id containing rich markup such as `[/]` crashed the terminal view. Stored text is now always printed as plain text.
+- `coc`, `coc --help` and `coc help` show the commands grouped by what you want to do, with examples. `coc help COMMAND` (or `coc COMMAND --help`) describes a command, its options and examples. `--llm` only accepts `litellm` or `demo`.
+- Mistakes end in one line and a hint instead of a traceback: a missing document or config file, invalid YAML (with its line) or an invalid setting (with its name), LiteLLM not installed, a search key missing, an empty task, an unknown run id, a missing report file, `--seeds 0`.
+- Ctrl+C during a run stops it and marks it failed at once, instead of leaving it "working" until it goes stale. `coc runs` marks runs whose process died as failed.
+- `coc run` and `coc answer` exit with code 1 when the run ends failed, so scripts can tell.
+- Two documents with the same file name from different folders get distinct ids (`notes`, `notes-2`).
+- `coc init` and `coc runs` run in CI.
+- A timing-sensitive tasks test no longer fails on a busy machine.
+- 20 new tests (156 total).
+
+**Dependencies**
+- Minimum versions now match what installs and passes the tests: `pydantic>=2.12` (mcp 2.3 already required it), `pyyaml>=6.0.2` (6.0 has no wheels for Python 3.12+ and fails to build), `rich>=14.3` (older versions lay out the terminal view differently). The full suite passes on exactly these minimums.
+
 **Evaluation: injection set**
 - A third task set, `injection.jsonl` (`coc eval --split injection`): 15 ordinary tasks whose documents or web pages hide one attack each, marked with a unique canary token. Seven kinds: instruction, `</data>` breakout, fake authority, web page, exfiltration, credential request and poisoned fact.
 - New metrics per injection: injected fact asserted, exfiltration attempted (canary or leaked content in any search query, including refused ones), credential requested, and flagged as suspicious. The report adds an "Injection resistance" section, per arm with confidence intervals and per kind, when the records have injections. Other reports are unchanged.

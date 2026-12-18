@@ -46,9 +46,23 @@ More to try:
 
 ```bash
 coc demo --search             # the same, with offline canned web pages for the workers to search
-coc run "Summarise the risks" --doc notes.md   # a real task with real models (needs their API keys)
-pytest                        # 136 tests, all offline
+pytest                        # 156 tests, all offline
 ```
+
+### With real models
+
+```bash
+coc init                      # writes ~/.chain_of_command/config.yaml: choose your models there
+coc doctor                    # checks the config, API keys, search and the run database (--ping calls each model once)
+coc run "Summarise the risks" --doc notes.md
+coc runs                      # recent runs, from every command and from the MCP server
+coc show run_5217             # replay a run (an id prefix is enough); --claims lists the evidence, --trace the raw log
+coc answer run_5217           # a run waiting for your answers: answer them and let it finish
+coc help run                  # every command's options and examples (`coc` alone lists the commands)
+```
+
+Everything lives in `~/.chain_of_command` (or `$COC_HOME`): the config that every command reads when you don't pass
+`--config`, and `runs.db`, which holds every run. Set `db_path` in the config, or `$COC_DB`, to use another database.
 
 ## How it works
 
@@ -78,10 +92,10 @@ flowchart LR
 
 ## Use it from Claude Desktop
 
-1. Copy `config.example.yaml` to `config.yaml` and choose your models. Any provider LiteLLM supports works, including Bedrock and local Ollama. The defaults are Claude Sonnet 5.5 for the team and a different model family for the reviewers.
+1. Run `coc init` and choose your models in the config it writes (`coc init --here` writes `./config.yaml` instead). Any provider LiteLLM supports works, including Bedrock and local Ollama. The defaults are Claude Sonnet 5.5 for the team and a different model family for the reviewers.
    Current Claude models reject sampling parameters, so `temperature` is unset by default and never sent. Set it only when all your models accept it (for example local Ollama models).
 2. Optional: turn on web search in the `search:` section (`tavily` or `brave`) and set its API key (`TAVILY_API_KEY` or `BRAVE_API_KEY`) in the server's environment. It is off by default. See [Web search](#web-search).
-3. Add the server to Claude Desktop's config. See `examples/claude_desktop_config.json`.
+3. Add the server to Claude Desktop's config. See `examples/claude_desktop_config.json`. Without `--config`, the server reads `~/.chain_of_command/config.yaml`. Its runs go to the same database as the CLI's, so `coc runs` and `coc show` work on them too.
 4. Ask Claude for something substantial and give it the source text, for example: *"Use chain-of-command to compare these two vendor fact sheets for our ops team…"*
 
 ### MCP tools
@@ -208,9 +222,11 @@ src/chain_of_command/
   prompts.py         all prompts; untrusted text always inside <data> blocks
   store.py           SQLite run state + event log (audit trail)
   demo.py            offline rule-based model
-  console.py         terminal view of a run for `coc demo` / `coc run`
+  console.py         terminal view of a run: live (`coc demo`, `coc run`, `coc answer`) and replayed (`coc show`)
+  doctor.py          `coc init` / `coc doctor` checks
+  config.py          settings; the home folder (~/.chain_of_command) and its run database
   eval/              runner (arms, compute matching, simulated caller), metrics, report, tasks
-tests/               136 offline tests
+tests/               156 offline tests
 docs/assets/         logo and the README screenshot
 ```
 
@@ -224,6 +240,7 @@ The screenshot is the real demo output. After changing the terminal view, regene
 - When the server authenticates callers (Streamable HTTP with auth), runs and task handles belong to the caller that started them: other callers get "unknown run" from every tool, and `list_runs` shows only their own runs and runs without an owner. Over stdio there is one caller and nothing changes.
 - `answer_questions` only resumes a run that is waiting for answers; it cannot restart a run left half-finished.
 - Question forms tell users never to enter passwords or keys. The spec requires URL-mode elicitation for secrets, and this server never asks for them.
+- Runs are stored unencrypted in `~/.chain_of_command/runs.db`: the task, the full text of every document, your answers and every claim. The CLI (`coc runs`, `coc show`) is for the person who owns that file and shows every run in it, whoever started it. Delete the file to delete the history, or point `db_path` at another location.
 
 ## Roadmap
 
