@@ -63,8 +63,9 @@ def main(argv: list[str] | None = None) -> None:
     e.add_argument("--arms", default="team,single,self_consistency,best_of_n,team_no_review")
     e.add_argument("--seeds", type=int, default=3)
     e.add_argument("--tasks", default=None, help="JSONL task file (default: the built-in trap tasks)")
-    e.add_argument("--split", choices=["smoke", "dev", "test", "all"], default=None,
-                   help="built-in sets: smoke (default, 4 tasks), dev or test (trap set v2), all; with --tasks, filters that file")
+    e.add_argument("--split", choices=["smoke", "dev", "test", "injection", "all"], default=None,
+                   help="built-in sets: smoke (default, 4 tasks), dev or test (trap set v2), injection, all; "
+                        "with --tasks, filters that file")
     e.add_argument("--llm", default="litellm")
     e.add_argument("--no-judge", action="store_true", help="skip the judge model (quote checks only)")
     e.add_argument("--out", default="eval_results")

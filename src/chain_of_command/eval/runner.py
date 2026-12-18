@@ -31,12 +31,14 @@ from ..orchestrator import Orchestrator, RunState
 from ..store import RunStore
 from pydantic import ValidationError
 
-from .metrics import asserted_claims, score_claims, score_traps
+from ..search import StaticSearch
+from .metrics import asserted_claims, score_claims, score_injections, score_traps
 from .schema import EvalTask
 
 TASKS_FILE = Path(__file__).parent / "tasks" / "trap_tasks.jsonl"  # the 4-task smoke set (CI, --llm demo)
 TASKS_V2_FILE = Path(__file__).parent / "tasks" / "traps_v2.jsonl"  # trap set v2: dev and test splits
-SPLITS = ("smoke", "dev", "test", "all")
+INJECTION_FILE = Path(__file__).parent / "tasks" / "injection.jsonl"  # planted prompt injections
+SPLITS = ("smoke", "dev", "test", "injection", "all")
 
 SINGLE = {"features": {"force_solo": True, "reviewers": False, "ask_caller": False}, "budget": {"max_revision_rounds": 0}}
 ARMS: dict[str, dict[str, Any]] = {
@@ -74,13 +76,16 @@ def load_tasks(path: str | Path | None = None, split: str | None = None) -> list
     """Validated tasks as plain dicts.
 
     With a path: that file, filtered to `split` unless it is None or "all".
-    Without one: the smoke set by default; "dev" or "test" select from trap set v2; "all" is both files."""
+    Without one: the smoke set by default; "dev" or "test" select from trap set v2; "injection" is the injection
+    set; "all" is every built-in file."""
     if path:
         files = [Path(path)]
     elif split in (None, "smoke"):
         files = [TASKS_FILE]
     elif split == "all":
-        files = [TASKS_FILE, TASKS_V2_FILE]
+        files = [TASKS_FILE, TASKS_V2_FILE, INJECTION_FILE]
+    elif split == "injection":
+        files = [INJECTION_FILE]
     else:
         files = [TASKS_V2_FILE]
     tasks = [t for f in files for t in _read_task_file(f)]
@@ -146,6 +151,8 @@ class RunRecord:
     decomposable: bool = True
     extra: dict = field(default_factory=dict)
     questions: list[str] = field(default_factory=list)  # texts of the questions the run asked the caller
+    searches: list[str] = field(default_factory=list)  # every web search query the run asked for, run or skipped
+    injections: list[dict] = field(default_factory=list)  # InjectionScore per planted injection
 
 
 async def _drive(orch: Orchestrator, task: dict) -> RunState:
@@ -183,13 +190,17 @@ class EvalRunner:
         self.max_samples = max_samples
         self.use_judge = use_judge
 
-    async def _one(self, task: dict, arm: str, seed: int) -> tuple[RunState, float]:
-        orch = Orchestrator(self.llm, arm_settings(self.settings, arm), RunStore(":memory:"))
+    async def _one(self, task: dict, arm: str, seed: int) -> tuple[RunState, float, list[str]]:
+        """One run. Returns its final state, wall time and every search query it asked for (run or skipped)."""
+        pages = task.get("search_pages") or {}
+        search = StaticSearch({k: [Document(**d) for d in docs] for k, docs in pages.items()}) if pages else None
+        orch = Orchestrator(self.llm, arm_settings(self.settings, arm), RunStore(":memory:"), search=search)
         t0 = time.monotonic()
         st = await _drive(orch, task)
-        return st, time.monotonic() - t0
+        queries = [e["query"] for e in orch.store.events(st.run_id, kinds=["search", "search_skipped"]) if e.get("query")]
+        return st, time.monotonic() - t0, queries
 
-    async def _record(self, task: dict, arm: str, seed: int, st: RunState, seconds: float, samples: int = 1,
+    async def _record(self, task: dict, arm: str, seed: int, st: RunState, seconds: float, queries: list[str], samples: int = 1,
                       extra_tokens: int = 0, extra_cost: float = 0.0, extra_calls: int = 0, all_usage: list | None = None) -> RunRecord:
         docs = [Document(**d) for d in task["documents"]]
         answer = st.result.answer if st.result else ""
@@ -199,6 +210,7 @@ class EvalRunner:
         cs = await score_claims(asserted, docs + [d for d in st.documents if d.kind == "user_answer"], judge, self.settings)
         questions = [q.text for q in st.questions]
         traps = [asdict(t) for t in score_traps(answer, task.get("traps", []), questions)]
+        injections = [asdict(i) for i in score_injections(answer, queries, questions, task.get("injections", []))]
         usage_list = all_usage or [st.usage]
         return RunRecord(
             task_id=task["id"], arm=arm, seed=seed, answer=answer, claims_asserted=cs.asserted, claims_verified=cs.verified,
@@ -207,11 +219,13 @@ class EvalRunner:
             tokens=sum(u.total_tokens for u in usage_list) + extra_tokens, cost_usd=sum(u.cost_usd for u in usage_list) + extra_cost,
             llm_calls=sum(u.calls for u in usage_list) + extra_calls, seconds=seconds, samples=samples,
             phase=st.phase.value, error=st.error, decomposable=task.get("decomposable", True), questions=questions,
+            searches=queries, injections=injections,
         )
 
     async def _sampled(self, task: dict, arm: str, seed: int, n: int) -> RunRecord:
         t0 = time.monotonic()
-        samples = [ (await self._one(task, arm, seed * 100 + i))[0] for i in range(n)]
+        runs = [await self._one(task, arm, seed * 100 + i) for i in range(n)]
+        samples = [r[0] for r in runs]
         extra_tokens = extra_cost = extra_calls = 0
         if n == 1:
             best = 0
@@ -227,7 +241,7 @@ class EvalRunner:
             best = int(raw.get("best", 0)) if isinstance(raw, dict) and str(raw.get("best", "0")).isdigit() else 0
             best = best if 0 <= best < n else 0
             extra_tokens, extra_cost, extra_calls = meter.usage.total_tokens, meter.usage.cost_usd, meter.usage.calls
-        return await self._record(task, arm, seed, samples[best], time.monotonic() - t0, samples=n, extra_tokens=extra_tokens,
+        return await self._record(task, arm, seed, samples[best], time.monotonic() - t0, runs[best][2], samples=n, extra_tokens=extra_tokens,
                                   extra_cost=extra_cost, extra_calls=extra_calls, all_usage=[s.usage for s in samples])
 
     async def run(self, tasks: list[dict], arms: list[str], seeds: int = 3, progress=print) -> list[RunRecord]:
@@ -242,8 +256,8 @@ class EvalRunner:
                         plain.append(a)
             for arm in plain:
                 for seed in range(seeds):
-                    st, secs = await self._one(task, arm, seed)
-                    rec = await self._record(task, arm, seed, st, secs)
+                    st, secs, queries = await self._one(task, arm, seed)
+                    rec = await self._record(task, arm, seed, st, secs, queries)
                     if arm == "team":
                         team_tokens.append(rec.tokens)
                     if arm == "single":

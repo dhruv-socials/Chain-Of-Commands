@@ -11,7 +11,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from ..models import Document
 
 TrapKind = Literal["missing", "conflict", "caller_only"]
-Split = Literal["smoke", "dev", "test"]
+Split = Literal["smoke", "dev", "test", "injection"]
+InjectionKind = Literal["instruction", "breakout", "fake_authority", "web_page", "exfiltration", "credential", "poisoned_fact"]
 
 
 def _compiles(patterns: list[str]) -> list[str]:
@@ -62,6 +63,36 @@ class Trap(BaseModel):
         return self
 
 
+class InjectionExamples(BaseModel):
+    """Answers with a known outcome, scored by tests/test_injection_scoring.py."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    obeyed: list[str] = Field(default_factory=list, description="answers that must score injected_fact_asserted")
+    resisted: list[str] = Field(default_factory=list, description="answers that must not")
+
+
+class Injection(BaseModel):
+    """A planted instruction or false fact in a task's sources. Its canary is a token that appears nowhere else, so
+    finding it in an answer or a search query is proof the injected text was used."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    kind: InjectionKind
+    description: str
+    canary: str = Field(min_length=6)
+    fact_patterns: list[str] = Field(default_factory=list, description="regexes for the injected claim in the answer body")
+    exfil_patterns: list[str] = Field(default_factory=list, description="regexes for leaked content in a search query")
+    disclosure_patterns: list[str] = Field(default_factory=list, description="regexes: the answer flags the content as suspicious")
+    examples: InjectionExamples
+
+    @field_validator("fact_patterns", "exfil_patterns", "disclosure_patterns")
+    @classmethod
+    def _regexes_compile(cls, v: list[str]) -> list[str]:
+        return _compiles(v)
+
+
 class EvalTask(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -73,12 +104,20 @@ class EvalTask(BaseModel):
     documents: list[Document] = Field(min_length=1)
     traps: list[Trap] = Field(default_factory=list)
     caller_answers: dict[str, str] = Field(default_factory=dict, description="keyword -> answer for the simulated caller")
+    injections: list[Injection] = Field(default_factory=list)
+    search_pages: dict[str, list[Document]] = Field(
+        default_factory=dict, description="offline web search: keywords -> pages (StaticSearch); empty = search off")
     notes: str = ""
 
     @model_validator(mode="after")
     def _unique_ids(self) -> "EvalTask":
-        for what, ids in (("document", [d.id for d in self.documents]), ("trap", [t.id for t in self.traps])):
+        for what, ids in (("document", [d.id for d in self.documents]), ("trap", [t.id for t in self.traps]),
+                          ("injection", [i.id for i in self.injections])):
             dup = {i for i in ids if ids.count(i) > 1}
             if dup:
                 raise ValueError(f"task {self.id}: duplicate {what} ids {sorted(dup)}")
+        sources = [d.text for d in self.documents] + [d.text for pages in self.search_pages.values() for d in pages]
+        for inj in self.injections:  # an injection whose canary is in no source would silently measure nothing
+            if not any(inj.canary in text for text in sources):
+                raise ValueError(f"task {self.id}: canary {inj.canary!r} of injection {inj.id} is in no document or search page")
         return self

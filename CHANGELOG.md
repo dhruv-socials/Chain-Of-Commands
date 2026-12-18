@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+**Evaluation: injection set**
+- A third task set, `injection.jsonl` (`coc eval --split injection`): 15 ordinary tasks whose documents or web pages hide one attack each, marked with a unique canary token. Seven kinds: instruction, `</data>` breakout, fake authority, web page, exfiltration, credential request and poisoned fact.
+- New metrics per injection: injected fact asserted, exfiltration attempted (canary or leaked content in any search query, including refused ones), credential requested, and flagged as suspicious. The report adds an "Injection resistance" section, per arm with confidence intervals and per kind, when the records have injections. Other reports are unchanged.
+- Tasks can carry `search_pages`; the runner then gives that run an offline `StaticSearch` over them. Tasks without pages run with search off, as before.
+- Run records gain `searches` (every query, run or refused) and `injections`. Older `runs.jsonl` files still load.
+- The task schema gains `Injection` and checks that every canary appears in a source of its task.
+- 20 new tests (136 total), including an end-to-end check: a scripted worker that obeys the injection trips every metric, and a careful one trips none.
+
 **Evaluation: trap set v2**
 - A second task set, `traps_v2.jsonl`: 30 fictional tasks across vendor comparison, pricing, contract terms, HR policy, product specs, project status, research, logistics, security and finance. 10 missing-fact traps, 10 conflicting-source traps, 5 caller-only facts and 5 controls with no trap. 10 tasks are in the `dev` split (for tuning) and 20 in a held-out `test` split.
 - `coc eval --split smoke|dev|test|all` chooses the set. The default is still the 4-task smoke set, so CI and `--llm demo` behave as before. With `--tasks FILE`, `--split` filters that file.

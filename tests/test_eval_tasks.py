@@ -50,7 +50,7 @@ def test_load_tasks_selects_splits():
     assert {t["split"] for t in load_tasks()} == {"smoke"}
     assert {t["split"] for t in load_tasks(split="dev")} == {"dev"}
     assert {t["split"] for t in load_tasks(split="test")} == {"test"}
-    assert len(load_tasks(split="all")) == len(load_tasks()) + len(_read_task_file(TASKS_V2_FILE))
+    assert len(load_tasks(split="all")) == len(load_tasks()) + len(_read_task_file(TASKS_V2_FILE)) + len(load_tasks(split="injection"))
     assert load_tasks(TASKS_V2_FILE, split="smoke") == []
 
 
