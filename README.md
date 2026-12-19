@@ -46,7 +46,7 @@ More to try:
 
 ```bash
 coc demo --search             # the same, with offline canned web pages for the workers to search
-pytest                        # 156 tests, all offline
+pytest                        # 165 tests, all offline
 ```
 
 ### With real models
@@ -63,6 +63,18 @@ coc help run                  # every command's options and examples (`coc` alon
 
 Everything lives in `~/.chain_of_command` (or `$COC_HOME`): the config that every command reads when you don't pass
 `--config`, and `runs.db`, which holds every run. Set `db_path` in the config, or `$COC_DB`, to use another database.
+
+Runs are kept until you remove them:
+
+```bash
+coc db status                         # where the database is, its size, runs by phase
+coc runs prune --older-than 30d       # delete finished runs older than 30 days (asks first; --dry-run to preview)
+coc runs delete run_5217              # delete one run
+coc db backup ~/coc-backup.db         # a safe copy, even while a run is going
+```
+
+To have old finished runs deleted automatically, set `runs.retention_days` in the config. It is off by default.
+Runs waiting for your answers are never pruned.
 
 ## How it works
 
@@ -226,7 +238,7 @@ src/chain_of_command/
   doctor.py          `coc init` / `coc doctor` checks
   config.py          settings; the home folder (~/.chain_of_command) and its run database
   eval/              runner (arms, compute matching, simulated caller), metrics, report, tasks
-tests/               156 offline tests
+tests/               165 offline tests
 docs/assets/         logo and the README screenshot
 ```
 
@@ -240,12 +252,18 @@ The screenshot is the real demo output. After changing the terminal view, regene
 - When the server authenticates callers (Streamable HTTP with auth), runs and task handles belong to the caller that started them: other callers get "unknown run" from every tool, and `list_runs` shows only their own runs and runs without an owner. Over stdio there is one caller and nothing changes.
 - `answer_questions` only resumes a run that is waiting for answers; it cannot restart a run left half-finished.
 - Question forms tell users never to enter passwords or keys. The spec requires URL-mode elicitation for secrets, and this server never asks for them.
-- Runs are stored unencrypted in `~/.chain_of_command/runs.db`: the task, the full text of every document, your answers and every claim. The CLI (`coc runs`, `coc show`) is for the person who owns that file and shows every run in it, whoever started it. Delete the file to delete the history, or point `db_path` at another location.
+- Runs are stored unencrypted in `~/.chain_of_command/runs.db`: the task, the full text of every document, your answers and every claim. The CLI (`coc runs`, `coc show`) is for the person who owns that file and shows every run in it, whoever started it. On Linux and macOS the file and its folder are created readable by their owner only. Remove runs with `coc runs delete` or `coc runs prune` (deleted data is then cleared from the file), or set `runs.retention_days`.
 
 ## Roadmap
 
 - **Judge calibration** against human labels.
 - **A live "mission control" UI** built on the event log.
+- **Command line:**
+  - `coc cancel RUN_ID` to drop a run that is waiting for answers;
+  - `coc show --answer` (Markdown) and `--json` to save results;
+  - `--doc FOLDER`, `--doc -` (stdin), and later PDF and Word documents;
+  - `coc runs --phase` and `--search` filters;
+  - shell completion.
 
 ## License
 

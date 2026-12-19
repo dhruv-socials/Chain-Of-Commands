@@ -4,11 +4,16 @@ plus an append-only event log that doubles as the audit trail and the evaluation
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import threading
 import time
 import uuid
 from typing import Any
+
+SCHEMA_VERSION = 1  # PRAGMA user_version; bump it and add a step to RunStore._migrate for every schema change
+EXECUTING = ("planning", "working", "assembling")
+FINISHED = ("done", "failed", "cancelled")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -46,23 +51,41 @@ CREATE TABLE IF NOT EXISTS tasks (
 _TASK_COLUMNS = ("id", "run_id", "owner", "created", "updated", "ttl_ms", "status_message", "answers", "error")
 
 
+class SchemaTooNew(RuntimeError):
+    """The database was written by a later version of Chain of Command, whose schema this one does not know."""
+
+
 class RunStore:
     def __init__(self, path: str = ":memory:"):
+        self.path = path
         self._lock = threading.Lock()
+        if path != ":memory:" and not os.path.exists(path):
+            # Owner-only from the start: the file holds whole documents and the caller's answers. SQLite gives its
+            # -wal and -shm files the same permissions. (Windows ignores the mode; the user profile protects it.)
+            os.close(os.open(path, os.O_CREAT | os.O_WRONLY, 0o600))
         self._db = sqlite3.connect(path, check_same_thread=False)
         if path != ":memory:":
             self._db.execute("PRAGMA journal_mode=WAL")
-        self._db.executescript(SCHEMA)
+            self._db.execute("PRAGMA synchronous=NORMAL")  # with WAL: durable, without a full flush per event
         self._migrate()
 
     def _migrate(self) -> None:
-        """Bring a database made by an older version up to date (columns are only ever added)."""
+        """Create the tables, or bring a database made by an older version up to the current schema."""
+        version = self._db.execute("PRAGMA user_version").fetchone()[0]
+        if version > SCHEMA_VERSION:
+            raise SchemaTooNew(f"{self.path} was created by a newer version of chain-of-command "
+                               f"(schema {version}; this version reads up to {SCHEMA_VERSION})")
+        self._db.executescript(SCHEMA)
         with self._lock, self._db:
-            cols = {row[1] for row in self._db.execute("PRAGMA table_info(runs)")}
-            if "owner" not in cols:
-                self._db.execute("ALTER TABLE runs ADD COLUMN owner TEXT")
-            if "heartbeat" not in cols:
-                self._db.execute("ALTER TABLE runs ADD COLUMN heartbeat REAL")
+            if version < 1:  # 0 -> 1: columns added after 0.2.0, indexes, and the version stamp itself
+                cols = {row[1] for row in self._db.execute("PRAGMA table_info(runs)")}
+                if "owner" not in cols:
+                    self._db.execute("ALTER TABLE runs ADD COLUMN owner TEXT")
+                if "heartbeat" not in cols:
+                    self._db.execute("ALTER TABLE runs ADD COLUMN heartbeat REAL")
+                self._db.execute("CREATE INDEX IF NOT EXISTS runs_updated ON runs(updated)")
+                self._db.execute("CREATE INDEX IF NOT EXISTS runs_phase ON runs(phase)")
+            self._db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
     @staticmethod
     def new_run_id() -> str:
@@ -124,6 +147,69 @@ class RunStore:
                 f"SELECT id, task, phase, created, updated FROM runs {where}ORDER BY updated DESC LIMIT ?", args
             ).fetchall()
         return [dict(zip(["id", "task", "phase", "created", "updated"], r)) for r in rows]
+
+    # ------------------------------------------------------------------ housekeeping (coc runs delete/prune, coc db)
+
+    def run_rows(self, ids: list[str]) -> list[dict[str, Any]]:
+        """id, task, phase, updated of the given runs (unknown ids are left out)."""
+        if not ids:
+            return []
+        with self._lock:
+            rows = self._db.execute(
+                f"SELECT id, task, phase, updated FROM runs WHERE id IN ({','.join('?' * len(ids))}) ORDER BY updated",
+                ids).fetchall()
+        return [dict(zip(["id", "task", "phase", "updated"], r)) for r in rows]
+
+    def runs_to_prune(self, before: float, phases: tuple[str, ...] = FINISHED) -> list[dict[str, Any]]:
+        """Runs in one of `phases` last updated before `before`, oldest first. Only finished phases are allowed:
+        pruning never removes a run that is executing or waiting for answers."""
+        phases = tuple(p for p in phases if p in FINISHED)
+        if not phases:
+            return []
+        with self._lock:
+            rows = self._db.execute(
+                f"SELECT id, task, phase, updated FROM runs WHERE phase IN ({','.join('?' * len(phases))}) "
+                "AND updated < ? ORDER BY updated", (*phases, before)).fetchall()
+        return [dict(zip(["id", "task", "phase", "updated"], r)) for r in rows]
+
+    def delete_runs(self, ids: list[str]) -> int:
+        """Delete runs with their events and task handles, in one transaction. Returns how many runs went."""
+        if not ids:
+            return 0
+        marks = ",".join("?" * len(ids))
+        with self._lock, self._db:
+            self._db.execute(f"DELETE FROM events WHERE run_id IN ({marks})", ids)
+            self._db.execute(f"DELETE FROM tasks WHERE run_id IN ({marks})", ids)
+            return self._db.execute(f"DELETE FROM runs WHERE id IN ({marks})", ids).rowcount
+
+    def stats(self) -> dict[str, Any]:
+        with self._lock:
+            by_phase = dict(self._db.execute("SELECT phase, COUNT(*) FROM runs GROUP BY phase ORDER BY phase").fetchall())
+            oldest, newest = self._db.execute("SELECT MIN(created), MAX(updated) FROM runs").fetchone()
+            events = self._db.execute("SELECT COUNT(*) FROM events").fetchone()[0]
+            version = self._db.execute("PRAGMA user_version").fetchone()[0]
+        return {"path": self.path, "size": self.size(), "schema": version, "runs": sum(by_phase.values()),
+                "by_phase": by_phase, "events": events, "oldest": oldest, "newest": newest}
+
+    def size(self) -> int:
+        """Bytes on disk, write-ahead log included (0 for an in-memory store)."""
+        if self.path == ":memory:":
+            return 0
+        return sum(os.path.getsize(f) for f in (self.path, self.path + "-wal") if os.path.exists(f))
+
+    def vacuum(self) -> None:
+        """Give the space of deleted runs back to the file system."""
+        with self._lock:
+            self._db.execute("VACUUM")
+            if self.path != ":memory:":
+                self._db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+
+    def backup(self, dest: str) -> None:
+        """A consistent, compacted copy, safe to take while runs are being written (SQLite VACUUM INTO)."""
+        if os.path.exists(dest):
+            raise FileExistsError(dest)
+        with self._lock:
+            self._db.execute("VACUUM INTO ?", (dest,))
 
     # ------------------------------------------------------------------ tasks (MCP tasks extension)
 

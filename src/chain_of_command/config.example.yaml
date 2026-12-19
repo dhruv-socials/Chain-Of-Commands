@@ -46,6 +46,7 @@ tasks:                        # MCP tasks extension (for clients that declare it
 runs:                         # liveness of executing runs
   heartbeat_s: 15             # how often an executing run records that it is alive
   stale_after_s: 180          # silence after which a run counts as dead and is marked failed
+  # retention_days: 90        # delete finished runs older than this when a command starts; unset = keep all
 
 features:                     # switches used by the evaluation ablations
   reviewers: true

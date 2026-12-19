@@ -215,8 +215,8 @@ def test_help_groups_every_command_with_examples(capsys):
     for argv in ([], ["--help"], ["help"]):
         main(argv)
         out = capsys.readouterr().out
-        assert "Get started" in out and "Look at past runs" in out and "coc help <command>" in out
-        for cmd in ("init", "doctor", "demo", "run", "answer", "runs", "show", "serve", "eval", "report"):
+        assert "Get started" in out and "Manage runs" in out and "Database" in out and "coc help <command>" in out
+        for cmd in ("init", "doctor", "demo", "run", "answer", "runs", "show", "serve", "eval", "report", "runs prune", "db backup"):
             assert f"  {cmd}" in out, cmd
     with pytest.raises(SystemExit) as e:
         main(["help", "run"])
@@ -270,3 +270,83 @@ async def test_stopping_a_run_marks_it_failed_at_once(monkeypatch):
         await watch(Console(file=io.StringIO(), force_terminal=False), orch, DEMO_TASK, DEMO_DOCS, model="demo")
     run = orch.store.list_runs(limit=1)[0]
     assert run["phase"] == "failed" and "Ctrl+C" in orch.state(run["id"]).error
+
+
+# ---------------------------------------------------------------- database housekeeping
+
+def _finished_runs(n: int) -> list[str]:
+    orch = Orchestrator(DemoLLM(), Settings())
+    ids = []
+    for _ in range(n):
+        rid = orch.create(DEMO_TASK, DEMO_DOCS)
+        orch.store.save(rid, DEMO_TASK, "done", orch.store.load(rid))
+        ids.append(rid)
+    return ids
+
+
+async def test_prune_asks_lists_and_only_removes_finished_runs(monkeypatch, capsys):
+    done = _finished_runs(2)
+    paused = await _paused_run()
+    main(["runs", "prune", "--dry-run"])
+    out = capsys.readouterr().out
+    assert "Would delete 2 runs" in out and paused not in out
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda _q: "n")
+    main(["runs", "prune"])
+    assert "Nothing deleted" in capsys.readouterr().out
+    monkeypatch.setattr("builtins.input", lambda _q: "y")
+    main(["runs", "prune"])
+    assert "Deleted 2 runs" in capsys.readouterr().out
+    left = [r["id"] for r in RunStore(Settings().database()).list_runs()]
+    assert left == [paused] and not set(done) & set(left)
+
+
+def test_deleting_without_a_terminal_needs_yes(monkeypatch):
+    rid = _finished_runs(1)[0]
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
+    with pytest.raises(SystemExit, match="Add --yes"):
+        main(["runs", "delete", rid])
+    main(["runs", "delete", rid[:8], "--yes"])
+    assert RunStore(Settings().database()).load(rid) is None
+
+
+def test_a_working_run_cannot_be_deleted_and_bad_input_is_explained():
+    orch = Orchestrator(DemoLLM(), Settings())
+    rid = orch.create(DEMO_TASK, DEMO_DOCS)
+    orch.store.save(rid, DEMO_TASK, "working", orch.store.load(rid))
+    with pytest.raises(SystemExit, match="still working"):
+        main(["runs", "delete", rid, "--yes"])
+    with pytest.raises(SystemExit, match="cannot prune runs in phase needs_input"):
+        main(["runs", "prune", "--phase", "needs_input"])
+    with pytest.raises(SystemExit, match="cannot read the age"):
+        main(["runs", "prune", "--older-than", "soon"])
+
+
+def test_db_status_path_backup_and_vacuum(tmp_path, capsys):
+    _finished_runs(2)
+    main(["db", "path"])
+    assert capsys.readouterr().out.strip() == Settings().database()
+    main(["db", "status"])
+    out = capsys.readouterr().out
+    assert "Schema" in out and "version 1" in out and "2 done" in out and "keep every run" in out
+    main(["db", "backup", str(tmp_path / "b.db")])
+    assert "Backed up 2 runs" in capsys.readouterr().out
+    assert RunStore(str(tmp_path / "b.db")).stats()["runs"] == 2
+    with pytest.raises(SystemExit, match="already exists"):
+        main(["db", "backup", str(tmp_path / "b.db")])
+    main(["db", "vacuum"])
+    assert "->" in capsys.readouterr().out
+
+
+def test_retention_removes_old_finished_runs_when_a_command_starts(tmp_path, capsys):
+    old, recent = _finished_runs(2)
+    store = RunStore(Settings().database())
+    store._db.execute("UPDATE runs SET updated = 0 WHERE id = ?", (old,))
+    store._db.commit()
+    cfg = tmp_path / "c.yaml"
+    cfg.write_text("runs: {retention_days: 30}\n", encoding="utf-8")
+    main(["--config", str(cfg), "runs"])
+    captured = capsys.readouterr()
+    assert "Removed 1 finished run" in captured.err and recent in captured.out and old not in captured.out
+    main(["runs"])  # without the setting nothing is removed
+    assert recent in capsys.readouterr().out

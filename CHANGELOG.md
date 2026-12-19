@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+**Run database**
+- `coc db status` shows where runs are stored, the file size, the schema version, runs by phase, the oldest run and the retention setting. `coc db path` prints the path for scripts. `coc db backup FILE` writes a consistent copy (SQLite `VACUUM INTO`, safe while a run is going; never overwrites). `coc db vacuum` gives the space of deleted runs back to the disk.
+- `coc runs delete RUN_ID...` removes runs with their events and task handles. `coc runs prune [--older-than 30d] [--phase ...] [--dry-run]` removes finished runs only (done, failed, cancelled); runs waiting for answers and runs still working are never pruned. Both list what will go, ask `[y/N]` (or take `--yes`), refuse to run unattended without `--yes`, and report the space reclaimed.
+- New optional setting `runs.retention_days`: when set, finished runs older than that are deleted when a command starts. Off by default; nothing is deleted unless you ask.
+- The database has a schema version (`PRAGMA user_version`, now 1). Older files are upgraded when opened; a file written by a newer version is refused with a clear message instead of being misread.
+- Faster with a long history: indexes on when runs changed and on their phase (listing runs no longer sorts the whole table), and `synchronous=NORMAL` with the write-ahead log.
+- On Linux and macOS the database file and the `~/.chain_of_command` folder are created readable by their owner only.
+- `coc doctor` shows the database's size and schema version.
+- 9 new tests (165 total).
+
 **Command line**
 - One home for everything: `~/.chain_of_command` (or `$COC_HOME`). Runs from every command and from `coc serve` go to `runs.db` there, so they can be listed and replayed from any folder. `db_path` in the config, or `$COC_DB`, still picks another file. *Changed:* the default used to be `chain_of_command.db` in the current folder; set `db_path: chain_of_command.db` to keep using an old one.
 - The config at `~/.chain_of_command/config.yaml` is read when neither `--config` nor `$COC_CONFIG` is given.

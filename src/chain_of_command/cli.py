@@ -89,7 +89,7 @@ def _init(args) -> None:
     if target.exists():
         console.print(Text(f"{target} already exists; left it unchanged."))
     else:
-        target.parent.mkdir(parents=True, exist_ok=True)
+        target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         target.write_text(example_config(), encoding="utf-8")
         console.print(Text.assemble("Wrote ", (str(target), "bold"), ". Edit it to choose your models."), soft_wrap=True)
     if args.here:
@@ -117,12 +117,176 @@ def _doctor(args) -> None:
         sys.exit(1)
 
 
+def _store(settings: Settings, *, retention: bool = True) -> RunStore:
+    """Open the run database. Applies `runs.retention_days` when it is set (off by default)."""
+    from .store import SchemaTooNew
+
+    try:
+        store = RunStore(settings.database())
+    except SchemaTooNew as e:
+        raise CliError(str(e), "Upgrade with: pip install -U chain-of-command")
+    days = settings.runs.retention_days
+    if retention and days:
+        import time
+
+        old = store.runs_to_prune(time.time() - days * 86400)
+        if old:
+            store.delete_runs([r["id"] for r in old])
+            print(f"Removed {len(old)} finished run{'s' * (len(old) != 1)} older than {days} days "
+                  "(runs.retention_days).", file=sys.stderr)
+    return store
+
+
+def _size(n: int) -> str:
+    for unit in ("B", "KB", "MB", "GB"):
+        if n < 1024 or unit == "GB":
+            return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
+        n /= 1024
+    return f"{n:.1f} GB"
+
+
+AGE_UNITS = {"m": 60, "h": 3600, "d": 86400, "w": 7 * 86400}
+
+
+def _parse_age(text: str) -> float:
+    """'90m', '12h', '30d', '8w' -> seconds."""
+    import re
+
+    m = re.fullmatch(r"\s*(\d+)\s*([mhdw])\s*", text.lower())
+    if not m:
+        raise CliError(f"cannot read the age {text!r}", "Use a number and a unit: 90m, 12h, 30d or 8w.")
+    return int(m.group(1)) * AGE_UNITS[m.group(2)]
+
+
+def _confirm(question: str, yes: bool) -> bool:
+    """Ask before deleting, as `docker prune` does. Refuses, rather than hang or assume, when nobody can answer."""
+    if yes:
+        return True
+    if not sys.stdin.isatty():
+        raise CliError("not deleting without confirmation", "Add --yes to delete when not running in a terminal.")
+    try:
+        return input(f"{question} [y/N] ").strip().lower() in ("y", "yes")
+    except EOFError:
+        return False
+
+
+def _run_table(console, rows: list[dict], show: int = 10) -> None:
+    from rich.table import Table
+    from rich.text import Text
+
+    t = Table.grid(padding=(0, 2))
+    t.add_column(no_wrap=True)
+    t.add_column(no_wrap=True)
+    t.add_column(no_wrap=True, style="dim")
+    t.add_column(no_wrap=True, overflow="ellipsis", max_width=max(20, console.width - 50))
+    for r in rows[:show]:
+        t.add_row(Text("  " + r["id"]), Text(r["phase"]), _when(r["updated"]), Text(" ".join(r["task"].split())))
+    console.print(t)
+    if len(rows) > show:
+        console.print(Text(f"  ... and {len(rows) - show} more", style="dim"))
+
+
+def _runs_delete(args, settings: Settings) -> None:
+    console = _console()
+    store = _store(settings, retention=False)
+    Orchestrator(_llm("demo", settings), settings, store).reap_stale()
+    ids = list(dict.fromkeys(_find_run(store, ref) for ref in args.run_ids))
+    rows = store.run_rows(ids)
+    from .store import EXECUTING
+
+    busy = [r["id"] for r in rows if r["phase"] in EXECUTING]
+    if busy:
+        raise CliError(f"{', '.join(busy)} {'is' if len(busy) == 1 else 'are'} still working",
+                       "Stop it first (Ctrl+C in its terminal), or wait until it finishes.")
+    _run_table(console, rows)
+    n = len(rows)
+    if not _confirm(f"Delete {n} run{'s' * (n != 1)}?", args.yes):
+        console.print("Nothing deleted.")
+        return
+    before = store.size()
+    store.delete_runs(ids)
+    store.vacuum()
+    console.print(f"Deleted {n} run{'s' * (n != 1)}, reclaimed {_size(max(0, before - store.size()))}.")
+
+
+def _runs_prune(args, settings: Settings) -> None:
+    import time
+
+    from .store import FINISHED
+
+    console = _console()
+    phases = tuple(p.strip() for p in args.phase.split(",") if p.strip())
+    wrong = [p for p in phases if p not in FINISHED]
+    if wrong or not phases:
+        raise CliError(f"cannot prune runs in phase {', '.join(wrong) or '(none)'}",
+                       f"Prune only finished runs: {', '.join(FINISHED)}. Delete others by id with `coc runs delete`.")
+    age = _parse_age(args.older_than)
+    store = _store(settings, retention=False)
+    Orchestrator(_llm("demo", settings), settings, store).reap_stale()
+    rows = store.runs_to_prune(time.time() - age, phases)
+    if not rows:
+        console.print("Nothing to prune.")
+        return
+    n = len(rows)
+    _run_table(console, rows)
+    if args.dry_run:
+        console.print(f"Would delete {n} run{'s' * (n != 1)} (dry run; nothing deleted).")
+        return
+    if not _confirm(f"Delete these {n} run{'s' * (n != 1)}?", args.yes):
+        console.print("Nothing deleted.")
+        return
+    before = store.size()
+    store.delete_runs([r["id"] for r in rows])
+    store.vacuum()
+    console.print(f"Deleted {n} run{'s' * (n != 1)}, reclaimed {_size(max(0, before - store.size()))}.")
+
+
+def _db(args, settings: Settings) -> None:
+    from rich.table import Table
+    from rich.text import Text
+
+    if args.db_cmd == "path":
+        print(settings.database())  # plain print: scripts read this
+        return
+    console = _console()
+    store = _store(settings, retention=False)
+    if args.db_cmd == "status":
+        s = store.stats()
+        t = Table.grid(padding=(0, 3))
+        t.add_column(style="dim", no_wrap=True)
+        t.add_column(overflow="fold")
+        t.add_row("Path", Text(str(s["path"])))
+        t.add_row("Size", _size(s["size"]))
+        t.add_row("Schema", f"version {s['schema']}")
+        t.add_row("Runs", f"{s['runs']}" + (" (" + ", ".join(f"{n} {p}" for p, n in s["by_phase"].items()) + ")" if s["runs"] else ""))
+        t.add_row("Events", str(s["events"]))
+        if s["runs"]:
+            t.add_row("Oldest run", _when(s["oldest"]))
+            t.add_row("Last change", _when(s["newest"]))
+        days = settings.runs.retention_days
+        t.add_row("Retention", f"finished runs are deleted after {days} days" if days else "keep every run (runs.retention_days unset)")
+        console.print(t)
+    elif args.db_cmd == "vacuum":
+        before = store.size()
+        store.vacuum()
+        console.print(f"{_size(before)} -> {_size(store.size())}")
+    elif args.db_cmd == "backup":
+        dest = Path(args.file).expanduser()
+        if dest.exists():
+            raise CliError(f"{dest} already exists", "Choose a new file name; a backup never overwrites.")
+        if not dest.parent.is_dir():
+            raise CliError(f"folder not found: {dest.parent}")
+        store.backup(str(dest))
+        n = store.stats()["runs"]
+        console.print(Text(f"Backed up {n} run{'s' * (n != 1)} to {dest} ({_size(dest.stat().st_size)})."))
+
+
 def _runs(args, settings: Settings) -> None:
     from rich.table import Table
     from rich.text import Text
 
     console = _console()
-    store = RunStore(settings.database())
+    store = _store(settings)
     Orchestrator(_llm("demo", settings), settings, store).reap_stale()  # a run whose process died shows as failed
     rows = store.list_runs(limit=args.limit)
     if not rows:
@@ -148,13 +312,20 @@ COMMANDS = [
                      ("demo", "Watch a full run offline, with no API key")]),
     ("Run tasks", [("run", "Run a task on your documents"),
                    ("answer", "Answer a paused run's questions and let it finish")]),
-    ("Look at past runs", [("runs", "List recent runs"),
-                           ("show", "Replay a run, with its claims, evidence and trace")]),
+    ("Manage runs", [("runs", "List recent runs"),
+                     ("show", "Replay a run, with its claims, evidence and trace"),
+                     ("runs delete", "Delete runs by id"),
+                     ("runs prune", "Delete finished runs older than a given age")]),
+    ("Database", [("db status", "Where runs are stored, how much space they take, counts by phase"),
+                  ("db backup", "Copy the database to a file, safely, even while a run is going"),
+                  ("db vacuum", "Give the space of deleted runs back to the disk"),
+                  ("db path", "Print the database path (for scripts)")]),
     ("Connect and measure", [("serve", "Start the MCP server for Claude Desktop and other MCP clients"),
                              ("eval", "Compare the team with single-agent baselines on test tasks"),
                              ("report", "Rebuild an evaluation report from runs.jsonl")]),
 ]
 SUMMARY = {cmd: text for _, cmds in COMMANDS for cmd, text in cmds}
+SUMMARY["db"] = "Look after the run database: status, backup, vacuum, path"
 LLM_HELP = "litellm = the models in your config (default); demo = the offline rule-based model"
 
 
@@ -180,7 +351,7 @@ def _print_help() -> None:
     for group, cmds in COMMANDS:
         console.print(Text(group, style="bold"))
         t = Table.grid(padding=(0, 3))
-        t.add_column(no_wrap=True, style=ACCENT, min_width=9)
+        t.add_column(no_wrap=True, style=ACCENT, min_width=13)
         t.add_column()
         for cmd, text in cmds:
             t.add_row("  " + cmd, text)
@@ -253,8 +424,40 @@ def _parser() -> argparse.ArgumentParser:
                     help="answer every question with TEXT instead of prompting ('' declines)")
     an.add_argument("--llm", choices=["litellm", "demo"], default="litellm", help=LLM_HELP)
 
-    ls = command("runs", ["coc runs", "coc runs --limit 50"])
+    ls = command("runs", ["coc runs", "coc runs --limit 50", "coc runs delete run_5217", "coc runs prune --older-than 30d"],
+                 "With no action, lists runs. `coc help runs delete` and `coc help runs prune` describe the others.")
     ls.add_argument("--limit", type=int, default=20, metavar="N", help="how many runs to list (default 20)")
+    runs_sub = ls.add_subparsers(dest="runs_cmd", metavar="[delete | prune]", prog="coc runs")
+
+    def runs_action(name: str, examples: list[str], extra: str) -> argparse.ArgumentParser:
+        return runs_sub.add_parser(name, description=SUMMARY[f"runs {name}"] + ".\n\n" + extra,
+                                   epilog="examples:\n" + "\n".join(f"  {e}" for e in examples),
+                                   formatter_class=argparse.RawDescriptionHelpFormatter)
+
+    rdel = runs_action("delete", ["coc runs delete run_5217", "coc runs delete run_52 run_a8 --yes"],
+                       "Removes each run with its event log. A run that is still working is refused.")
+    rdel.add_argument("run_ids", nargs="+", metavar="RUN_ID", help="run ids, or the first few characters of each")
+    rdel.add_argument("-y", "--yes", action="store_true", help="don't ask for confirmation")
+
+    rpr = runs_action("prune", ["coc runs prune --older-than 30d", "coc runs prune --phase failed,cancelled --dry-run",
+                                "coc runs prune --older-than 7d --yes"],
+                      "Only finished runs (done, failed, cancelled) are ever pruned; runs waiting for answers stay.\n"
+                      "Asks before deleting, then gives the space back to the disk.")
+    rpr.add_argument("--older-than", default="0m", metavar="AGE",
+                     help="only runs last updated longer ago than this: 90m, 12h, 30d, 8w (default: any age)")
+    rpr.add_argument("--phase", default="done,failed,cancelled", metavar="LIST",
+                     help="which finished phases to prune (default: done,failed,cancelled)")
+    rpr.add_argument("--dry-run", action="store_true", help="list what would be deleted, delete nothing")
+    rpr.add_argument("-y", "--yes", action="store_true", help="don't ask for confirmation")
+
+    db = command("db", ["coc db status", "coc db backup ~/coc-backup.db", "coc db vacuum", 'sqlite3 "$(coc db path)"'],
+                 "The database is ~/.chain_of_command/runs.db unless db_path or $COC_DB says otherwise.")
+    db_sub = db.add_subparsers(dest="db_cmd", metavar="<action>", prog="coc db", required=True)
+    db_sub.add_parser("status", description=SUMMARY["db status"] + ".")
+    db_sub.add_parser("path", description=SUMMARY["db path"] + ".")
+    db_sub.add_parser("vacuum", description=SUMMARY["db vacuum"] + ".")
+    bk = db_sub.add_parser("backup", description=SUMMARY["db backup"] + ". Never overwrites a file.")
+    bk.add_argument("file", metavar="FILE", help="where to write the copy")
 
     sh = command("show", ["coc show run_5217", "coc show run_5217 --claims", "coc show run_5217 --trace > trace.jsonl"])
     sh.add_argument("run_id", help="run id, or the first few characters of one")
@@ -344,7 +547,7 @@ def main(argv: list[str] | None = None) -> None:
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(errors="replace")
     if argv[:1] == ["help"]:  # `coc help` and `coc help run`
-        argv = argv[1:2] + ["--help"] if len(argv) > 1 else ["--help"]
+        argv = argv[1:] + ["--help"] if len(argv) > 1 else ["--help"]
     if not argv or argv in (["-h"], ["--help"]):
         return _print_help()
     args = _parser().parse_args(argv)
@@ -366,11 +569,13 @@ def _dispatch(args) -> None:
     settings = _settings(args.config)
 
     if args.cmd == "runs":
-        _runs(args, settings)
+        {"delete": _runs_delete, "prune": _runs_prune}.get(args.runs_cmd, _runs)(args, settings)
+    elif args.cmd == "db":
+        _db(args, settings)
     elif args.cmd == "show":
         from .console import replay
 
-        store = RunStore(settings.database())
+        store = _store(settings, retention=False)
         run_id = _find_run(store, args.run_id)
         replay(_console(), Orchestrator(_llm("demo", settings), settings, store), run_id, claims=args.claims)
         if args.trace:
@@ -379,7 +584,7 @@ def _dispatch(args) -> None:
     elif args.cmd == "answer":
         from .console import resume
 
-        store = RunStore(settings.database())
+        store = _store(settings)
         run_id = _find_run(store, args.run_id)
         orch = Orchestrator(_model(args.llm, settings), settings, store, search=_search(settings))
         label = "offline demo model" if args.llm == "demo" else _model_label(settings)
@@ -394,6 +599,7 @@ def _dispatch(args) -> None:
 
         _model(args.llm or os.environ.get("COC_LLM", "litellm"), settings)  # fail here with a hint, not inside the server
         _search(settings)
+        _store(settings)  # applies retention, and refuses a database from a newer version
         serve(args.config, args.llm)
     elif args.cmd == "demo":
         from .demo import DemoLLM, demo_search
@@ -415,7 +621,7 @@ def _dispatch(args) -> None:
         if not task:
             raise CliError("the task is empty", 'Say what you want, e.g. coc run "Summarise the risks" --doc notes.md')
         docs = _read_docs(args.doc)
-        orch = Orchestrator(_model(args.llm, settings), settings, RunStore(settings.database()), search=_search(settings))
+        orch = Orchestrator(_model(args.llm, settings), settings, _store(settings), search=_search(settings))
         label = "offline demo model" if args.llm == "demo" else _model_label(settings)
         st = asyncio.run(watch(_console(), orch, task, docs, model=label))
         if st.phase == RunPhase.FAILED:  # the panel already says why; scripts need the exit code

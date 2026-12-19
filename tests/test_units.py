@@ -1,4 +1,5 @@
 import re
+import sys
 
 import pytest
 
@@ -171,3 +172,78 @@ def test_a_database_from_an_older_version_gains_the_owner_column(tmp_path):
     store.save("run_new", "t2", "planning", {}, owner="alice")
     assert [r["id"] for r in store.list_runs(owner="bob", everyone=False)] == ["run_old"]
     assert {r["id"] for r in store.list_runs(owner="alice", everyone=False)} == {"run_old", "run_new"}
+
+
+def test_an_old_database_is_migrated_and_stamped_and_a_newer_one_is_refused(tmp_path):
+    import sqlite3
+
+    from chain_of_command.store import SCHEMA_VERSION, RunStore, SchemaTooNew
+
+    path = str(tmp_path / "old.db")
+    db = sqlite3.connect(path)  # as written by 0.2.0: no owner/heartbeat columns, no indexes, user_version 0
+    db.execute("CREATE TABLE runs (id TEXT PRIMARY KEY, task TEXT NOT NULL, phase TEXT NOT NULL, state TEXT NOT NULL, "
+               "created REAL NOT NULL, updated REAL NOT NULL)")
+    db.commit()
+    db.close()
+    store = RunStore(path)
+    assert store.stats()["schema"] == SCHEMA_VERSION
+    indexes = {r[1] for r in store._db.execute("PRAGMA index_list(runs)")}
+    assert {"runs_updated", "runs_phase"} <= indexes
+    RunStore(path)  # opening again is a no-op
+
+    newer = sqlite3.connect(str(tmp_path / "new.db"))
+    newer.execute(f"PRAGMA user_version = {SCHEMA_VERSION + 1}")
+    newer.commit()
+    newer.close()
+    with pytest.raises(SchemaTooNew, match="newer version"):
+        RunStore(str(tmp_path / "new.db"))
+
+
+def test_delete_prune_backup_and_vacuum(tmp_path):
+    from chain_of_command.store import RunStore
+
+    store = RunStore(str(tmp_path / "runs.db"))
+    for rid, phase in (("run_a", "done"), ("run_b", "failed"), ("run_c", "needs_input"), ("run_d", "working")):
+        store.save(rid, "t", phase, {})
+        store.log(rid, "created")
+    store.create_task("task_a", "run_a", owner=None, ttl_ms=None)
+    future = 10 ** 12
+    assert {r["id"] for r in store.runs_to_prune(future)} == {"run_a", "run_b"}  # never paused or working runs
+    assert store.runs_to_prune(future, ("needs_input", "working")) == []
+    assert [r["id"] for r in store.runs_to_prune(future, ("failed",))] == ["run_b"]
+    assert store.runs_to_prune(0) == []  # nothing was updated before the epoch
+
+    store.backup(str(tmp_path / "copy.db"))
+    with pytest.raises(FileExistsError):
+        store.backup(str(tmp_path / "copy.db"))
+    assert RunStore(str(tmp_path / "copy.db")).stats()["runs"] == 4
+
+    assert store.delete_runs(["run_a", "run_b", "run_x"]) == 2
+    assert store.events("run_a") == [] and store.get_task("task_a") is None
+    store.vacuum()
+    s = store.stats()
+    assert s["runs"] == 2 and s["by_phase"] == {"needs_input": 1, "working": 1} and s["size"] > 0
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes")
+def test_the_database_is_private_to_its_owner(tmp_path):
+    import stat
+
+    from chain_of_command.store import RunStore
+
+    RunStore(str(tmp_path / "runs.db")).log("r", "x")
+    assert stat.S_IMODE((tmp_path / "runs.db").stat().st_mode) == 0o600
+
+
+def test_listing_runs_stays_fast_with_a_large_history():
+    import time
+
+    from chain_of_command.store import RunStore
+
+    store = RunStore(":memory:")
+    with store._db:
+        store._db.executemany("INSERT INTO runs(id, task, phase, state, created, updated) VALUES (?,?,?,?,?,?)",
+                              [(f"run_{i:06d}", "t", "done", "{}", i, i) for i in range(5000)])
+    t = time.perf_counter()
+    rows = store.list_runs(limit=20)
+    assert (time.perf_counter() - t) < 0.05 and rows[0]["id"] == "run_004999"

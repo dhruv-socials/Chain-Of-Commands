@@ -25,6 +25,10 @@ maintainer's go-ahead.
   Pass: every command runs without a traceback. The wheel contains `config.example.yaml` and `eval/tasks/*`.
 - [ ] **The lowest supported dependency versions work.** Install the wheel with every direct dependency pinned to its
   floor in `pyproject.toml`, then run `pytest`. Pass: all tests pass and `pip check` is clean.
+- [ ] **An existing database still opens.** Copy a `runs.db` made by the previous release (keep one from each
+  release), open it with the new version (`COC_DB=old.db coc db status`, then `coc runs` and `coc show <id>`). Pass:
+  it is upgraded to the current schema version and every run still shows. If the schema changed, `SCHEMA_VERSION`
+  was bumped and a migration step was added in `store.py`.
 - [ ] **`coc serve` answers MCP.** Start it over stdio from the clean install with an MCP client (or the SDK's
   `stdio_client`) and call `tools/list` and `list_runs`. Pass: all seven tools are listed, and `list_runs` returns the
   runs the CLI made (they share one database).

@@ -90,6 +90,7 @@ class RunsConfig(BaseModel):
 
     heartbeat_s: float = Field(15, gt=0, description="How often an executing run records that it is alive")
     stale_after_s: float = Field(180, gt=0, description="Silence after which an executing run counts as dead")
+    retention_days: int | None = Field(None, ge=1, description="Delete finished runs older than this many days when a command starts. None = keep every run (prune by hand with `coc runs prune`)")
 
 
 class Settings(BaseModel):
@@ -108,7 +109,7 @@ class Settings(BaseModel):
         if path:
             return path
         home = coc_home()
-        home.mkdir(parents=True, exist_ok=True)
+        home.mkdir(mode=0o700, parents=True, exist_ok=True)  # owner-only: it holds documents and answers
         return str(home / "runs.db")
 
     @staticmethod

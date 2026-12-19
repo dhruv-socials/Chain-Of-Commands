@@ -86,9 +86,10 @@ def run_checks(config: str | None) -> tuple[Settings | None, list[Check]]:
         from .store import RunStore
 
         path = settings.database()
-        store = RunStore(path)
-        n = len(store.list_runs(limit=1_000_000))
-        checks.append(Check("database", "ok", f"{path} ({n} run{'s' * (n != 1)})"))
+        s = RunStore(path).stats()
+        n = s["runs"]
+        size = f"{s['size'] / 1_048_576:.1f} MB" if s["size"] >= 1_048_576 else f"{s['size'] / 1024:.0f} KB"
+        checks.append(Check("database", "ok", f"{path} ({n} run{'s' * (n != 1)}, {size}, schema {s['schema']})"))
     except Exception as e:
         checks.append(Check("database", "fail", f"{e}"))
     return settings, checks
