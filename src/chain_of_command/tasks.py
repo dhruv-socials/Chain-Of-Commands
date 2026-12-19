@@ -47,6 +47,11 @@ from mcp_types import (
     TextContent,
 )
 from mcp_types.version import MODERN_PROTOCOL_VERSIONS
+
+try:  # how MCPServer turns a tool's return value into content blocks (private, so guarded)
+    from mcp.server.mcpserver.utilities.func_metadata import _convert_to_content as _sdk_convert_to_content
+except ImportError:  # pragma: no cover - depends on the SDK version
+    _sdk_convert_to_content = None
 from pydantic import Field, TypeAdapter, ValidationError
 
 from .config import TasksConfig
@@ -292,10 +297,14 @@ class RunTasks(Extension):
         return self._fields(row, "working", row["status_message"] or "Working")
 
     def _call_result(self, st: RunState) -> dict[str, Any]:
-        """Exactly what run_task returns without tasks: one text block of indented JSON."""
-        text = pydantic_core.to_json(self._summarize(st), fallback=str, indent=2).decode()
-        return CallToolResult(content=[TextContent(type="text", text=text)]).model_dump(
-            by_alias=True, mode="json", exclude_none=True)
+        """Exactly what run_task returns without tasks. The SDK turns a tool's dict into text, and its format has
+        changed between releases (indented JSON in mcp 2.3, compact in 2.4), so use the SDK's own conversion."""
+        summary = self._summarize(st)
+        if _sdk_convert_to_content is not None:
+            content = _sdk_convert_to_content(summary)
+        else:  # the private helper moved: compact JSON, as current SDKs write it
+            content = [TextContent(type="text", text=pydantic_core.to_json(summary, fallback=str).decode())]
+        return CallToolResult(content=content).model_dump(by_alias=True, mode="json", exclude_none=True)
 
 
 def _answer(key: str, raw: Any) -> str | None:

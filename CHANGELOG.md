@@ -12,6 +12,9 @@
 - `coc doctor` shows the database's size and schema version.
 - 9 new tests (165 total).
 
+**MCP SDK 2.4**
+- Fixed: with `mcp` 2.4, a `run_task` result delivered as a task was indented JSON while the same result without tasks was compact, because 2.4 changed how the SDK writes a tool's result. The task result now uses the SDK's own conversion, so both are identical on 2.3 and 2.4.
+
 **Command line**
 - One home for everything: `~/.chain_of_command` (or `$COC_HOME`). Runs from every command and from `coc serve` go to `runs.db` there, so they can be listed and replayed from any folder. `db_path` in the config, or `$COC_DB`, still picks another file. *Changed:* the default used to be `chain_of_command.db` in the current folder; set `db_path: chain_of_command.db` to keep using an old one.
 - The config at `~/.chain_of_command/config.yaml` is read when neither `--config` nor `$COC_CONFIG` is given.
