@@ -129,3 +129,44 @@ class Settings(BaseModel):
             return cls()
         data = yaml.safe_load(src.read_text(encoding="utf-8")) or {}
         return cls.model_validate(data)
+
+    def with_overrides(self, pairs: list[str]) -> "Settings":
+        """A copy with `key=value` overrides applied, e.g. "budget.max_workers=3" or "models.worker=ollama/qwen3:8b".
+        Keys are dotted paths into these settings; values are read as YAML scalars (3, true, null), except for
+        text settings, which take the value as written. Raises ValueError for a malformed pair or an unknown key,
+        and pydantic's ValidationError for a value of the wrong type."""
+        data = self.model_dump()
+        for pair in pairs:
+            key, sep, raw = pair.partition("=")
+            key = key.strip()
+            if not sep or not key:
+                raise ValueError(f"cannot read the override {pair!r}: use key=value, e.g. budget.max_workers=3")
+            _set_path(data, type(self), key.split("."), raw.strip(), key)
+        return type(self).model_validate(data)
+
+
+def _set_path(data: dict[str, Any], model: type[BaseModel], parts: list[str], raw: str, key: str) -> None:
+    from typing import get_args
+
+    name, rest = parts[0], parts[1:]
+    field = model.model_fields.get(name)
+    if field is None:
+        where = key[: -len(".".join(parts))].rstrip(".")
+        valid = ", ".join(sorted(model.model_fields))
+        raise ValueError(f"unknown setting {key!r}" + (f"; {where} has: {valid}" if where else f"; top-level keys: {valid}"))
+    ann = field.annotation
+    if isinstance(ann, type) and issubclass(ann, BaseModel):
+        if not rest:
+            raise ValueError(f"{key} is a section: set one of its keys, e.g. {key}.{next(iter(ann.model_fields))}=...")
+        _set_path(data.setdefault(name, {}), ann, rest, raw, key)
+        return
+    if rest:
+        if getattr(ann, "__origin__", None) is dict or ann is dict:  # extra_params.foo=bar
+            sub = data.setdefault(name, {})
+            for p in rest[:-1]:
+                sub = sub.setdefault(p, {})
+            sub[rest[-1]] = yaml.safe_load(raw) if raw else None
+            return
+        raise ValueError(f"unknown setting {key!r}: {'.'.join(key.split('.')[:-len(rest)])} is not a section")
+    text = ann is str or str in get_args(ann) and raw.lower() not in ("null", "none", "~")
+    data[name] = raw if text else (yaml.safe_load(raw) if raw else None)

@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+**Command line: scripting, export, input and completion**
+- `coc cancel RUN_ID... | --last` stops a run that is working or waiting for answers. Cancelling is final; the claims so far stay visible with `coc show`.
+- `coc show --answer` prints only the final answer as Markdown; `coc show --json` prints the result and every claim in the same shapes as the MCP tools `get_result` and `get_claims`. `-o FILE` writes the answer, JSON or trace to a UTF-8 file and never overwrites without `--force`.
+- `--last` instead of a run id: `coc show --last`, `coc answer --last` (the latest run waiting for answers), `coc cancel --last`.
+- `--doc` takes folders (every supported file, not subfolders), glob patterns such as `"notes/*.md"` (expanded by coc, so they work on Windows), and `-` for stdin. Documents can be text, Markdown, reStructuredText, CSV or JSON; PDF and Word (`.docx`) with the new `docs` extra (`pip install 'chain-of-command[docs]'`). A PDF without a text layer is an error, never an empty document. Other file types are refused with the list of supported ones.
+- The task can come from stdin (`coc run -`) or a file (`--task-file`).
+- `coc run --json` and `coc answer --json` print each event, then the result, as JSON lines, and never prompt. `coc run --answer TEXT` answers every question without prompting.
+- *Changed:* exit codes. `3` when a run is waiting for your answers (it used to be 0), `130` after Ctrl+C (it used to be 1), `2` for wrong usage. `1` is still an error or a failed run, and now also a cancelled one.
+- Global options, before or after the command: `-c/--set KEY=VALUE` overrides any setting for one command (an unknown key is an error that names the valid ones); `--no-input` never prompts (questions pause the run, deleting needs `--yes`); `--no-color`; `--debug`.
+- `--model ROLE=MODEL` (or `--model MODEL` for the whole team) on `coc run`, `coc answer` and `coc eval`.
+- `coc runs --phase LIST --search TEXT`, `-q` for ids only, and `--json`. `coc doctor`, `coc db status` and the new commands also take `--json`.
+- New commands: `coc models` (each role's model and whether its key is set; never prints a key), `coc usage [--since 7d]` (tokens, calls and cost by role and by day), `coc config show` and `coc config path` (the settings in use, with every default), `coc version` (versions and paths for bug reports), and `coc completion bash|zsh|fish|powershell` (commands, options, choices and run ids).
+- A mistyped command, action, choice or option gets a suggestion: `unknown command 'sho'` / `Did you mean 'show'?`. Usage errors use the same one-line style as other errors.
+- An unexpected error prints one line and writes its traceback to `~/.chain_of_command/logs/coc.log` (rotated, 4 files of 1 MB at most); `--debug` shows the traceback. A second Ctrl+C while stopping exits at once. Writing into a closed pipe (`coc runs | head`) no longer prints a traceback.
+- Faster start: commands load the orchestrator, the MCP SDK and the models only when they need them. On a Windows test machine `coc help` takes about 0.65 s (it was about 1.4 s) and `coc runs` about 1.1 s (it was 1.9 s); Python's own start is about 0.33 s of that.
+- `make_llm` moved to `llm.py` (still importable from `server.py`); the JSON shapes of a run moved to `payloads.py`.
+- 29 new tests (194 total).
+
 **Run database**
 - `coc db status` shows where runs are stored, the file size, the schema version, runs by phase, the oldest run and the retention setting. `coc db path` prints the path for scripts. `coc db backup FILE` writes a consistent copy (SQLite `VACUUM INTO`, safe while a run is going; never overwrites). `coc db vacuum` gives the space of deleted runs back to the disk.
 - `coc runs delete RUN_ID...` removes runs with their events and task handles. `coc runs prune [--older-than 30d] [--phase ...] [--dry-run]` removes finished runs only (done, failed, cancelled); runs waiting for answers and runs still working are never pruned. Both list what will go, ask `[y/N]` (or take `--yes`), refuse to run unattended without `--yes`, and report the space reclaimed.

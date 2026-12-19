@@ -30,7 +30,8 @@ dependencies = [
 
 [project.optional-dependencies]
 llm = ["litellm>=1.80"]
-dev = ["pytest>=8", "pytest-asyncio>=0.23"]
+docs = ["pypdf>=5", "python-docx>=1.1"]  # PDF and Word documents for `coc run --doc`
+dev = ["pytest>=8", "pytest-asyncio>=0.23", "chain-of-command[docs]"]
 
 [project.urls]
 Homepage = "https://github.com/dhruv-socials/Chain-Of-Commands"

@@ -14,7 +14,6 @@ Clients that declare the MCP tasks extension get run_task back as a task instead
 
 from __future__ import annotations
 
-import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
@@ -25,9 +24,10 @@ from pydantic import BaseModel, Field, ValidationError
 
 from . import __version__
 from .config import Settings
-from .llm import LLMClient, LiteLLMClient
-from .models import ClaimStatus, Document, RunPhase
+from .llm import make_llm  # noqa: F401  (re-exported: older code imports it from here)
+from .models import Document, RunPhase
 from .orchestrator import Orchestrator, RunState
+from .payloads import claims_payload, result_payload, summary
 from .search import make_search
 from .tasks import LIFESPAN_KEY, RunTasks, principal
 from .store import RunStore
@@ -63,35 +63,6 @@ def _to_documents(docs: list[DocumentIn] | None) -> list[Document]:
         used.add(did)
         out.append(Document(id=did, title=d.title, text=d.text, url=d.url, kind="web" if d.url else "document"))
     return out
-
-
-def _summary(st: RunState) -> dict[str, Any]:
-    base: dict[str, Any] = {"run_id": st.run_id, "status": st.phase.value}
-    if st.phase == RunPhase.DONE and st.result:
-        r = st.result
-        base.update(
-            mode=r.mode,
-            answer=r.answer,
-            supported_claims=len(r.supported_claims),
-            gaps=len(r.gaps),
-            questions_asked=len(r.questions_asked),
-            rounds=r.rounds,
-            tokens=r.usage.total_tokens,
-            cost_usd=round(r.usage.cost_usd, 4),
-            hint="Call get_claims for each claim's quoted evidence, or get_trace for the audit trail.",
-        )
-    elif st.phase == RunPhase.NEEDS_INPUT:
-        qs = {q.id: q for q in st.questions}
-        base.update(
-            questions=[{"id": qid, "text": qs[qid].text, "why": qs[qid].why} for qid in st.pending_question_ids],
-            next="Call answer_questions with this run_id and {question_id: answer}. Leave an answer empty to decline; "
-                 "declined questions are reported as gaps, never guessed.",
-        )
-    elif st.phase == RunPhase.FAILED:
-        base["error"] = st.error
-    elif st.phase == RunPhase.CANCELLED:
-        base["note"] = "The run was cancelled before it finished. get_claims shows what was verified until then."
-    return base
 
 
 def _elicitation_supported(ctx: Context) -> bool:
@@ -160,7 +131,7 @@ def build_server(orchestrator: Orchestrator) -> MCPServer:
 
     tasks = None
     if orch.settings.tasks.enabled:
-        tasks = RunTasks(orch, orch.settings.tasks, tool="run_task", start=start_run, summarize=_summary,
+        tasks = RunTasks(orch, orch.settings.tasks, tool="run_task", start=start_run, summarize=summary,
                          input_requests=_question_forms)
 
     @asynccontextmanager
@@ -199,7 +170,7 @@ def build_server(orchestrator: Orchestrator) -> MCPServer:
             st = await orch.run(task, _to_documents(documents), progress=await _progress(ctx), owner=principal())
         if st.phase == RunPhase.NEEDS_INPUT and _elicitation_supported(ctx):
             return _questions_as_input_required(st)
-        return _summary(st)
+        return summary(st)
 
     @mcp.tool()
     async def answer_questions(run_id: str, answers: dict[str, str], ctx: Context) -> dict:
@@ -208,9 +179,9 @@ def build_server(orchestrator: Orchestrator) -> MCPServer:
         if st is None:
             return {"error": f"unknown run {run_id}"}
         if st.phase != RunPhase.NEEDS_INPUT:  # never let answers restart a run that is not waiting for them
-            return {**_summary(st), "error": "This run is not waiting for answers"}
+            return {**summary(st), "error": "This run is not waiting for answers"}
         st = await orch.advance(run_id, answers={k: (v or None) for k, v in answers.items()}, progress=await _progress(ctx))
-        return _summary(st)
+        return summary(st)
 
     @mcp.tool()
     async def get_status(run_id: str) -> dict:
@@ -218,7 +189,7 @@ def build_server(orchestrator: Orchestrator) -> MCPServer:
         st = visible(run_id)
         if st is None:
             return {"error": f"unknown run {run_id}"}
-        out = _summary(st)
+        out = summary(st)
         out.pop("answer", None)
         out.update(round=st.round, claims=len(st.claims), tokens=st.usage.total_tokens)
         return out
@@ -229,15 +200,7 @@ def build_server(orchestrator: Orchestrator) -> MCPServer:
         st = visible(run_id)
         if st is None:
             return {"error": f"unknown run {run_id}"}
-        if not st.result:
-            return _summary(st)
-        r = st.result
-        return {**_summary(st), "gap_list": [g.model_dump() for g in r.gaps],
-                "contradictions": [c.model_dump() for c in r.contradictions],
-                "web_sources": [{"id": d.id, "title": d.title, "url": d.url, "query": d.query}
-                                for d in st.documents if d.query is not None],
-                "searches": [s.model_dump() for s in st.searches],
-                "usage_by_role": {k: v.model_dump() for k, v in st.usage_by_role.items()}}
+        return result_payload(st)
 
     @mcp.tool()
     async def get_claims(run_id: str, status: str | None = None) -> dict:
@@ -246,20 +209,10 @@ def build_server(orchestrator: Orchestrator) -> MCPServer:
         st = visible(run_id)
         if st is None:
             return {"error": f"unknown run {run_id}"}
-        claims = st.claims
-        if status:
-            try:
-                want = ClaimStatus(status)
-            except ValueError:
-                return {"error": f"unknown status {status}"}
-            claims = [c for c in claims if c.status == want]
-        urls = {d.id: d.url for d in st.documents if d.url}
-        out = [c.model_dump(mode="json") for c in claims]
-        for c in out:
-            for s in c["sources"]:
-                if s["doc_id"] in urls:
-                    s["url"] = urls[s["doc_id"]]
-        return {"run_id": run_id, "count": len(out), "claims": out}
+        try:
+            return claims_payload(st, status)
+        except ValueError:
+            return {"error": f"unknown status {status}"}
 
     @mcp.tool()
     async def get_trace(run_id: str, kinds: list[str] | None = None, limit: int = 200) -> dict:
@@ -278,20 +231,10 @@ def build_server(orchestrator: Orchestrator) -> MCPServer:
     return mcp
 
 
-def make_llm(name: str | None = None, settings: Settings | None = None) -> LLMClient:
-    name = name or os.environ.get("COC_LLM", "litellm")
-    if name == "demo":
-        from .demo import DemoLLM
-
-        return DemoLLM()
-    if name != "litellm":
-        raise ValueError(f"unknown llm {name!r}: use 'litellm' or 'demo'")
-    models = (settings or Settings()).models
-    return LiteLLMClient(max_tokens=models.max_tokens, extra_params=models.extra_params)
-
-
-def main(config: str | None = None, llm: str | None = None) -> None:
+def main(config: str | None = None, llm: str | None = None, overrides: list[str] | None = None) -> None:
     settings = Settings.load(config)
+    if overrides:
+        settings = settings.with_overrides(list(overrides))
     orch = Orchestrator(make_llm(llm, settings), settings, RunStore(settings.database()), search=make_search(settings.search))
     build_server(orch).run("stdio")
 

@@ -54,12 +54,14 @@ def key_check(role: str, model: str, *, eval_only: bool = False) -> Check:
     return Check(name, "warn", missing + " (only `coc eval` uses the judge)") if eval_only else Check(name, "fail", missing)
 
 
-def run_checks(config: str | None) -> tuple[Settings | None, list[Check]]:
+def run_checks(config: str | None, overrides: list[str] | None = None) -> tuple[Settings | None, list[Check]]:
     checks: list[Check] = []
     src = Settings.source(config)
     try:
         settings = Settings.load(config)
-    except Exception as e:  # unreadable YAML or a value pydantic rejects
+        if overrides:
+            settings = settings.with_overrides(list(overrides))
+    except Exception as e:  # unreadable YAML, a value pydantic rejects, or a bad -c override
         checks.append(Check("config", "fail", f"{src}: {e}".replace("\n", " ")))
         return None, checks
     checks.append(Check("config", "ok", str(src) if src else "no config file, using defaults (run `coc init`)"))

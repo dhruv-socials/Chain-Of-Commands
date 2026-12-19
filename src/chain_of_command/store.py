@@ -138,15 +138,36 @@ class RunStore:
             ).fetchall()
         return [r[0] for r in rows]
 
-    def list_runs(self, limit: int = 20, owner: str | None = None, everyone: bool = True) -> list[dict[str, Any]]:
-        """Most recent runs. With everyone=False, only runs without an owner and runs of `owner`."""
-        where = "" if everyone else "WHERE owner IS NULL OR owner = ? "
-        args: tuple = (limit,) if everyone else (owner, limit)
+    def list_runs(self, limit: int = 20, owner: str | None = None, everyone: bool = True,
+                  phases: tuple[str, ...] | list[str] | None = None, search: str | None = None) -> list[dict[str, Any]]:
+        """Most recent runs. With everyone=False, only runs without an owner and runs of `owner`. `phases` keeps
+        runs in those phases; `search` keeps runs whose task contains the text (case-insensitive)."""
+        where: list[str] = []
+        args: list[Any] = []
+        if not everyone:
+            where.append("(owner IS NULL OR owner = ?)")
+            args.append(owner)
+        if phases:
+            where.append(f"phase IN ({','.join('?' * len(phases))})")
+            args += list(phases)
+        if search:
+            where.append("LOWER(task) LIKE ? ESCAPE '\\'")
+            escaped = search.lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            args.append(f"%{escaped}%")
+        sql = "SELECT id, task, phase, created, updated FROM runs "
+        sql += ("WHERE " + " AND ".join(where) + " ") if where else ""
+        with self._lock:
+            rows = self._db.execute(sql + "ORDER BY updated DESC LIMIT ?", (*args, limit)).fetchall()
+        return [dict(zip(["id", "task", "phase", "created", "updated"], r)) for r in rows]
+
+    def usage_rows(self, since: float = 0.0) -> list[dict[str, Any]]:
+        """Each run updated since `since`, with its token usage (total and by role), for `coc usage`."""
         with self._lock:
             rows = self._db.execute(
-                f"SELECT id, task, phase, created, updated FROM runs {where}ORDER BY updated DESC LIMIT ?", args
-            ).fetchall()
-        return [dict(zip(["id", "task", "phase", "created", "updated"], r)) for r in rows]
+                "SELECT id, phase, updated, json_extract(state, '$.usage'), json_extract(state, '$.usage_by_role') "
+                "FROM runs WHERE updated >= ? ORDER BY updated", (since,)).fetchall()
+        return [{"id": i, "phase": p, "updated": u, "usage": json.loads(us or "{}"), "by_role": json.loads(br or "{}")}
+                for i, p, u, us, br in rows]
 
     # ------------------------------------------------------------------ housekeeping (coc runs delete/prune, coc db)
 

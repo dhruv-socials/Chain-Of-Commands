@@ -26,27 +26,9 @@ from .evidence import normalize
 from .models import TERMINAL_PHASES, ClaimStatus, Document, Question, RunPhase
 from .orchestrator import Orchestrator, RunState
 
-ACCENT = "#8b7cff"
-OK = "green"
-BAD = "red"
-WARN = "yellow"
-
-
-# Symbols, with ASCII stand-ins for consoles that cannot encode them (legacy Windows code pages, some pipes).
-SYMBOLS = {"ok": "✓", "bad": "✗", "warn": "⚠", "skip": "○", "redo": "↺", "msg": "✉", "web": "↗", "dot": "•",
-           "stop": "■", "arrow": "→", "prompt": "›", "sep": "·", "q": "?"}
-ASCII = {"ok": "+", "bad": "x", "warn": "!", "skip": "o", "redo": "~", "msg": "@", "web": ">", "dot": "*",
-         "stop": "#", "arrow": "->", "prompt": ">", "sep": "|", "q": "?"}
+from .style import ACCENT, BAD, OK, WARN, symbols_for
 
 _ROUND = re.compile(r"^Round (\d+): \d+ worker")
-
-
-def symbols_for(console: Console) -> dict[str, str]:
-    try:
-        "".join(SYMBOLS.values()).encode(console.encoding or "ascii")
-        return SYMBOLS
-    except (UnicodeEncodeError, LookupError):
-        return ASCII
 
 
 def _short(text: str, n: int = 110) -> str:
@@ -268,14 +250,21 @@ class RunView:
         self.console.print(Text(f"Inspect every claim and step: coc show {st.run_id} --claims --trace", style="dim"))
 
 
-def _ask_pending(view: RunView, st: RunState, auto_answer: str | None) -> dict[str, str | None]:
+class NoInput(Exception):
+    """The caller asked never to be prompted (--no-input): a question pauses the run instead."""
+
+
+def _ask_pending(view: RunView, st: RunState, auto_answer: str | None, no_input: bool = False) -> dict[str, str | None]:
+    if no_input and auto_answer is None:
+        raise NoInput
     questions = {q.id: q for q in st.questions}
     answers = {qid: view.ask(questions[qid], auto_answer) for qid in st.pending_question_ids}
     view.console.print()
     return answers
 
 
-async def _drive(view: RunView, answers: dict[str, str | None] | None, auto_answer: str | None) -> RunState:
+async def _drive(view: RunView, answers: dict[str, str | None] | None, auto_answer: str | None,
+                 no_input: bool = False) -> RunState:
     """Advance the run, asking the caller whenever it pauses, until it finishes; then print the result."""
     while True:
         with view.working():
@@ -288,8 +277,13 @@ async def _drive(view: RunView, answers: dict[str, str | None] | None, auto_answ
         if st.phase != RunPhase.NEEDS_INPUT:
             break
         try:
-            answers = _ask_pending(view, st, auto_answer)
-        except (EOFError, KeyboardInterrupt):  # the run is saved and waits; nothing is lost
+            answers = _ask_pending(view, st, auto_answer, no_input)
+        except (EOFError, KeyboardInterrupt, NoInput):  # the run is saved and waits; nothing is lost
+            if no_input:  # nobody saw the questions: show them with the way to answer
+                questions = {q.id: q for q in st.questions}
+                for qid in st.pending_question_ids:
+                    view.console.print(Text.assemble((view.sym["q"] + " ", f"bold {ACCENT}"),
+                                                     ("The team asks: ", "bold"), questions[qid].text))
             view.console.print(Text.assemble(("\nPaused. ", f"bold {WARN}"),
                                              (f"Answer later with: coc answer {st.run_id}", "dim")))
             return st
@@ -298,16 +292,17 @@ async def _drive(view: RunView, answers: dict[str, str | None] | None, auto_answ
 
 
 async def watch(console: Console, orch: Orchestrator, task: str, documents: list[Document], *, model: str,
-                auto_answer: str | None = None) -> RunState:
-    """Run a task in the terminal: header, live narrative, questions, answer, summary."""
+                auto_answer: str | None = None, no_input: bool = False) -> RunState:
+    """Run a task in the terminal: header, live narrative, questions, answer, summary. With no_input, a question
+    pauses the run instead of prompting (unless auto_answer answers it)."""
     view = RunView(console, orch)
     view.header(task, documents, model)
     view.run_id = orch.create(task, documents)
-    return await _drive(view, None, auto_answer)
+    return await _drive(view, None, auto_answer, no_input)
 
 
 async def resume(console: Console, orch: Orchestrator, run_id: str, *, model: str,
-                 auto_answer: str | None = None) -> RunState:
+                 auto_answer: str | None = None, no_input: bool = False) -> RunState:
     """Continue a run that is waiting for the caller: ask its open questions, then run it to the end."""
     st = orch.state(run_id)
     if st is None:
@@ -320,11 +315,46 @@ async def resume(console: Console, orch: Orchestrator, run_id: str, *, model: st
     view._seen = len(orch.store.events(run_id, limit=1_000_000))  # the history is in `coc show`
     view._claims = {c.id: c.text for c in st.claims}
     try:
-        answers = _ask_pending(view, st, auto_answer)
-    except (EOFError, KeyboardInterrupt):
+        answers = _ask_pending(view, st, auto_answer, no_input)
+    except (EOFError, KeyboardInterrupt, NoInput):
         view.console.print(Text("\nNothing answered; the run still waits.", style="dim"))
         return st
-    return await _drive(view, answers, auto_answer)
+    return await _drive(view, answers, auto_answer, no_input)
+
+
+async def stream_json(orch: Orchestrator, emit: Callable[[dict[str, Any]], None], *, run_id: str,
+                      answers: dict[str, str | None] | None = None, auto_answer: str | None = None,
+                      skip_history: bool = False) -> RunState:
+    """Headless run for scripts (`coc run --json`): every new event as {"type": "event", "event": {...}}, then
+    {"type": "result", "result": {...}} in the shape of the MCP get_result tool. Never prompts: a question is
+    answered with auto_answer when given, otherwise the run pauses and the result lists the questions."""
+    from .payloads import result_payload
+
+    seen = len(orch.store.events(run_id, limit=1_000_000)) if skip_history else 0
+
+    def flush() -> None:
+        nonlocal seen
+        events = orch.store.events(run_id, limit=1_000_000)
+        for ev in events[seen:]:
+            emit({"type": "event", "event": ev})
+        seen = len(events)
+
+    async def progress(_phase: str, _frac: float, _message: str) -> None:
+        flush()
+
+    while True:
+        try:
+            st = await orch.advance(run_id, answers=answers, progress=progress)
+        except asyncio.CancelledError:
+            orch.interrupt(run_id, "Stopped from the terminal (Ctrl+C).")
+            raise
+        flush()
+        if st.phase == RunPhase.NEEDS_INPUT and auto_answer is not None:
+            answers = {qid: auto_answer or None for qid in st.pending_question_ids}
+            continue
+        break
+    emit({"type": "result", "result": result_payload(st)})
+    return st
 
 
 def replay(console: Console, orch: Orchestrator, run_id: str, *, claims: bool = False) -> RunState:

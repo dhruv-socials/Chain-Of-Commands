@@ -11,9 +11,12 @@ import json
 import re
 import time
 from dataclasses import dataclass
-from typing import Any, Awaitable, Callable, Protocol
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Protocol
 
 from .models import Usage
+
+if TYPE_CHECKING:
+    from .config import Settings
 
 
 @dataclass
@@ -220,3 +223,20 @@ class Meter:
             except (ValueError, json.JSONDecodeError) as e:
                 last_err = e
         raise ValueError(f"{role} did not return valid JSON: {last_err}")
+
+
+def make_llm(name: str | None = None, settings: "Settings | None" = None) -> LLMClient:
+    """The model client for a name: "litellm" (real providers) or "demo" (offline). Default: $COC_LLM, else litellm."""
+    import os
+
+    from .config import Settings
+
+    name = name or os.environ.get("COC_LLM", "litellm")
+    if name == "demo":
+        from .demo import DemoLLM
+
+        return DemoLLM()
+    if name != "litellm":
+        raise ValueError(f"unknown llm {name!r}: use 'litellm' or 'demo'")
+    models = (settings or Settings()).models
+    return LiteLLMClient(max_tokens=models.max_tokens, extra_params=models.extra_params)

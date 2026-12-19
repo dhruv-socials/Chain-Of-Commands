@@ -21,8 +21,15 @@ maintainer's go-ahead.
   coc run "Summarise the vendor" --doc some.md --llm demo
   coc runs
   coc show <id> --claims
+  coc show --last --answer -o answer.md
+  coc run "Summarise the vendor" --doc some.md --llm demo --json --answer ""
+  coc models
+  coc version
   ```
   Pass: every command runs without a traceback. The wheel contains `config.example.yaml` and `eval/tasks/*`.
+  With `pip install 'dist/chain_of_command-*.whl[docs]'`, a PDF and a `.docx` passed to `--doc` are read.
+- [ ] **Shell completion works in each shell** where you can try it: bash, zsh, fish and PowerShell. Install the line
+  from `coc help completion`, then check that `coc sh<Tab>` completes to `show` and `coc show <Tab>` offers run ids.
 - [ ] **The lowest supported dependency versions work.** Install the wheel with every direct dependency pinned to its
   floor in `pyproject.toml`, then run `pytest`. Pass: all tests pass and `pip check` is clean.
 - [ ] **An existing database still opens.** Copy a `runs.db` made by the previous release (keep one from each

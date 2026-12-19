@@ -192,8 +192,9 @@ async def test_leaving_the_question_prompt_pauses_the_run_instead_of_crashing(mo
     st = await watch(Console(file=out, width=100, force_terminal=False), orch, DEMO_TASK, DEMO_DOCS, model="demo")
     assert st.phase == RunPhase.NEEDS_INPUT
     assert f"Answer later with: coc answer {st.run_id}" in out.getvalue()
-    await asyncio.to_thread(main, ["answer", st.run_id, "--llm", "demo"])  # the prompt is left again: still waiting
-    assert "the run still waits" in capsys.readouterr().out
+    with pytest.raises(SystemExit) as e:  # the prompt is left again: still waiting, exit 3 for scripts
+        await asyncio.to_thread(main, ["answer", st.run_id, "--llm", "demo"])
+    assert e.value.code == 3 and "the run still waits" in capsys.readouterr().out
     assert orch.state(st.run_id).phase == RunPhase.NEEDS_INPUT
 
 
@@ -221,7 +222,7 @@ def test_help_groups_every_command_with_examples(capsys):
     with pytest.raises(SystemExit) as e:
         main(["help", "run"])
     out = capsys.readouterr().out
-    assert e.value.code == 0 and "usage: coc run" in out and "examples:" in out and "--doc FILE" in out
+    assert e.value.code == 0 and "usage: coc run" in out and "examples:" in out and "--doc PATH" in out
 
 
 @pytest.mark.parametrize("argv,message", [
